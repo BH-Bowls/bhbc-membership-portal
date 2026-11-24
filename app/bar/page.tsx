@@ -3,29 +3,32 @@
 // whoever's marked as serving. Handles cash-member top-ups, wallet purchases, and
 // visitor card/cash sales, plus an anytime report and product admin.
 //
-// Flow: person picker (every club member, not just existing cash-account holders,
-// via a live-filtering search box, plus a Cash/Card option for non-members) -> the
-// product/basket screen, priced and actioned differently depending on who's buying:
-//   - Member: Top Up / Pay by Account / Pay by Card. Selecting a member with no
-//     bar_accounts row yet doesn't create one — bar_topup creates it silently on
-//     their first top-up (see 0025_bar.sql); a Pay-by-Account attempt before that
-//     correctly fails (no funds to charge against), same as an existing member with
-//     an empty wallet. Their transaction history lives on My Account
-//     (app/account/page.tsx), not here.
-//   - Cash/Card (non-member): Pay by Cash / Pay by Card, priced at basePricePence.
+// Flow: after "Who's serving" the till opens straight on the products and basket, as an
+// anonymous sale — no member is known at that point. The basket belongs to whoever's
+// serving (parked and resumed when the server is changed). Payment buttons:
+//   - Pay by Cash / Pay by Card: a non-member sale at list price. Not attributed to a member.
+//   - Member account: a search box and Scan button (nothing is listed until two letters are
+//     typed) find the member; then, after their card or PIN if one is needed, the Pay by
+//     Account dialog shows the member price and balance, with a Top Up button when the
+//     balance isn't enough. Member prices apply only to this route — a member who wants the
+//     discount tops up first. Selecting a member with no bar_accounts row yet doesn't create
+//     one — bar_topup creates it silently on their first top-up (see 0025_bar.sql).
+// The header on the till screen has Sales, Dayend, Products, Cash Movement and Member
+// Services. Member Services finds a member the same way (search or scan) and then offers
+// Top Up, Refund cash, Set PIN, Assign new card, and — when a renewal is outstanding — Pay
+// membership fee. Their transaction history lives on My Account (app/account/page.tsx).
 // "Who's serving" is asked once, when the till is opened after a PIN login, and then
 // shown in the header ("Serving: Anne") for the rest of the session. Tapping it opens
 // ServerPicker: the names that have served this session, plus "+ Someone else" for the
-// rest of the bar people. Top Up, Cash/Card, Dayend, Cash Movement and Membership Fees
-// all use whoever's serving without asking again. The session list is cleared on the
-// next PIN login (the till's session ends after 4h idle / 24h — see src/lib/auth.ts).
-// A Cash/Card tab is held/resumed by staff name rather than by a member. A basket left
-// via "← Back" is parked in heldOrders and resumed if that same member/tab is reopened.
+// rest of the bar people. Everything uses whoever's serving without asking again. The
+// session list is cleared on the next PIN login (the till's session ends after 4h idle /
+// 24h — see src/lib/auth.ts). A basket is held by staff name (heldOrders) when the server is
+// changed, and resumed when that server is picked again.
 //
 // Card or PIN (src/lib/bar-card.ts): Pay by Account and Top Up need the member to scan
 // their membership card or enter their bar PIN, when the Config setting says they must
-// (bar_account_proof: off / Testing role only / everyone). A scan from the person picker
-// counts; otherwise ProofDialog asks. The proof lasts while that member's basket is open,
+// (bar_account_proof: off / Testing role only / everyone). A scan in the member search
+// counts; otherwise ProofDialog asks. The proof lasts while that member is selected,
 // and goes with the payment so the server checks it too. Offline, only a card scan
 // works (checked against the hashes from /api/bar/cards) — a PIN needs the server.
 // A member who can't show either (forgotten card, no PIN) can be approved by the person
@@ -92,11 +95,11 @@ const SESSION_SERVERS_KEY = 'bar_session_servers';
 // Held orders (and the basket on screen) as { orderKey: [{ productId, qty }] }, so a
 // refresh mid-rush doesn't lose them. Short-term memory only — cleared on sign-out.
 const HELD_ORDERS_KEY = 'bar_held_orders';
-type ServerAction = 'cashcard' | 'topup' | 'endofday' | 'cashmovement' | 'membership';
+type ServerAction = 'endofday' | 'cashmovement' | 'membership';
 // Actions the person serving confirms with their own card or PIN before starting (requireStaff)
 type StaffAction = 'dayend' | 'cashmovement' | 'void' | 'refund';
 
-type View = 'volunteer' | 'person' | 'sale' | 'topup' | 'report' | 'sales' | 'products' | 'cashmovement' | 'membership';
+type View = 'volunteer' | 'sale' | 'report' | 'sales' | 'products' | 'cashmovement' | 'membership';
 interface BasketLine { product: BarProduct; qty: number }
 interface MemberOption { userName: string; fullName: string }
 // One member's card/PIN details from /api/bar/cards (TillCard in src/lib/bar-card.ts)
@@ -124,10 +127,8 @@ async function sha256Hex(text: string): Promise<string | null> {
 
 // Where the header's Help button opens, for each screen (src/components/BarHelp.tsx)
 const SCREEN_HELP: Record<View, BarHelpTopicId> = {
-  person: 'members',
   sale: 'baskets',
   volunteer: 'start',
-  topup: 'topup',
   sales: 'mistakes',
   report: 'dayend',
   products: 'products',
@@ -136,15 +137,13 @@ const SCREEN_HELP: Record<View, BarHelpTopicId> = {
 };
 
 const SCREEN_TITLES: Record<View, string> = {
-  person: 'Home',
-  sale: 'Basket',
+  sale: 'Till',
   volunteer: "Who's Serving",
-  topup: 'Topup',
   sales: 'Sales',
   report: 'Dayend',
   products: 'Products',
   cashmovement: 'Cash Movement',
-  membership: 'Membership Fees',
+  membership: 'Member Services',
 };
 
 export default function BarTillPage() {
@@ -155,9 +154,9 @@ export default function BarTillPage() {
   // so it needs its own way to sign out — see the Logout button on the Home screen.
   const isBarTillLogin = role === 'Bar';
 
-  // Starts on the person picker; switches to Who's Serving once the bar people have
+  // Starts on the till; switches to Who's Serving once the bar people have
   // loaded if no one is serving yet this session (see the effect below).
-  const [view, setView] = useState<View>('person');
+  const [view, setView] = useState<View>('sale');
   const [products, setProducts] = useState<BarProduct[]>([]);
   const [categories, setCategories] = useState<BarCategoryRow[]>([]);
   const [pricingConfig, setPricingConfig] = useState<BarPricingConfig>({ mode: 'member_product_discount', memberDiscountPercent: 0 });
@@ -175,8 +174,13 @@ export default function BarTillPage() {
   // What to do once a name is tapped on the volunteer picker — only set if an action
   // needs a server and no one is serving yet (see withServer).
   const [pendingAction, setPendingAction] = useState<ServerAction | null>(null);
-  const [personSearch, setPersonSearch] = useState('');
-  const [showScanner, setShowScanner] = useState(false);
+  // Member account payment: the search box is open / the Pay by Account dialog is open
+  const [showPayPicker, setShowPayPicker] = useState(false);
+  const [accountDialog, setAccountDialog] = useState(false);
+  // The top-up keypad (opened from the Pay by Account dialog or Member Services)
+  const [topUpOpen, setTopUpOpen] = useState(false);
+  // Member Services → Set PIN needs their card scanned first
+  const [scanForPin, setScanForPin] = useState(false);
   // Card/PIN (see the header comment). proofRef mirrors proof so a payment that carries
   // on straight after ProofDialog sees it without waiting for a re-render.
   // tillCardsRef mirrors tillCards the same way, for code that carries on after waiting
@@ -215,15 +219,13 @@ export default function BarTillPage() {
   const [offlineCard, setOfflineCard] = useState<{ amountPence: number; onConfirm: () => void } | null>(null);
   // Cash payment: confirm it really was cash (easy to tap instead of Card) and work out the change
   const [cashDue, setCashDue] = useState<{ amountPence: number; onConfirm: () => void } | null>(null);
-  // Pay by Account: confirm the amount and show what's left on the account
-  const [walletDue, setWalletDue] = useState<{ amountPence: number; balancePence: number; onConfirm: () => void } | null>(null);
 
   // selection / flow state
-  const [member, setMember] = useState<BarAccount | null>(null); // null + view 'sale' means non-member
+  // The member being paid from (Pay by Account) or looked after (Member Services); null on the till itself
+  const [member, setMember] = useState<BarAccount | null>(null);
   const [basket, setBasket] = useState<BasketLine[]>([]);
-  // Orders parked mid-basket so a bar person can serve someone else and come back —
-  // keyed by `member:<userName>` for a member's basket, or `staff:<userName>` for a
-  // non-member (Cash/Card) tab, since a non-member sale has no member to key off.
+  // Baskets parked when the server is changed, so they can be resumed — keyed by
+  // `staff:<userName>`. The basket on screen belongs to whoever's serving.
   const [heldOrders, setHeldOrders] = useState<Map<string, BasketLine[]>>(new Map());
   const [activeCat, setActiveCat] = useState<string>('beer');
   const [report, setReport] = useState<BarReport | null>(null);
@@ -339,15 +341,13 @@ export default function BarTillPage() {
     setTerminalPay(null);
     const payload = c.payload || {};
     if (c.kind === 'sale') {
-      let key: string | null = null;
-      if (payload.userName) key = `member:${payload.userName}`;
-      else if (payload.staff) key = `staff:${payload.staff}`;
+      const key: string | null = payload.staff ? `staff:${payload.staff}` : null;
       if (key) {
-        const onScreen = view === 'sale' && currentOrderKey() === key;
+        const onScreen = currentOrderKey() === key;
         const lines = onScreen ? basket : (heldOrders.get(key) || []);
         if (basketMatches(lines, payload.items)) {
           clearHeldOrder(key);
-          if (onScreen) { setBasket([]); backToPersonPicker(true); }
+          if (onScreen) { setBasket([]); backToTill(); }
         } else if (lines.length > 0) {
           setError(`The Terminal took ${fmt(c.amountPence)} for an earlier version of this order — check what's still owed before taking payment again.`);
         }
@@ -453,6 +453,7 @@ export default function BarTillPage() {
       const byId = new Map(products.map((p) => [p.id, p]));
       const restored = new Map<string, BasketLine[]>();
       for (const key of Object.keys(stored)) {
+        if (!key.startsWith('staff:')) continue;   // baskets are no longer held per member
         const lines: BasketLine[] = [];
         for (const l of stored[key]) {
           const product = byId.get(l.productId);
@@ -460,6 +461,10 @@ export default function BarTillPage() {
         }
         if (lines.length > 0) restored.set(key, lines);
       }
+      // The basket that was on screen belongs to whoever was serving — put it back on screen
+      const served = localStorage.getItem(SERVED_BY_KEY);
+      const mine = served ? restored.get(`staff:${served}`) : undefined;
+      if (served && mine) { restored.delete(`staff:${served}`); setBasket(mine); }
       setHeldOrders(restored);
     } catch { /* ignore corrupt data */ }
   }, [status, products]);
@@ -469,7 +474,7 @@ export default function BarTillPage() {
     heldOrders.forEach((lines, key) => {
       toSave[key] = lines.map((l) => ({ productId: l.product.id, qty: l.qty }));
     });
-    const onScreenKey = view === 'sale' ? currentOrderKey() : null;
+    const onScreenKey = currentOrderKey();
     if (onScreenKey) {
       if (basket.length > 0) toSave[onScreenKey] = basket.map((l) => ({ productId: l.product.id, qty: l.qty }));
       else delete toSave[onScreenKey];
@@ -479,24 +484,15 @@ export default function BarTillPage() {
       else localStorage.removeItem(HELD_ORDERS_KEY);
     } catch { /* ignore */ }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [heldOrders, basket, view, member, volunteer]);
+  }, [heldOrders, basket, volunteer]);
 
   // Ask who's serving as soon as the till opens, if no one is yet this session.
   useEffect(() => {
-    if (allowed && barPersons.length > 0 && !volunteer && view === 'person') setView('volunteer');
+    if (allowed && barPersons.length > 0 && !volunteer && view === 'sale') setView('volunteer');
   }, [allowed, barPersons, volunteer, view]);
-  // Key for parking/resuming the basket currently on screen — null if there's
-  // nothing to park it under (no member and no one marked as serving yet).
+  // Key for parking/resuming the basket currently on screen — null until someone is serving.
   function currentOrderKey(): string | null {
-    if (member) return `member:${member.userName}`;
-    if (volunteer) return `staff:${volunteer}`;
-    return null;
-  }
-  function holdCurrentOrder() {
-    if (basket.length === 0) return;
-    const key = currentOrderKey();
-    if (!key) return;
-    setHeldOrders((prev) => { const next = new Map(prev); next.set(key, basket); return next; });
+    return volunteer ? `staff:${volunteer}` : null;
   }
   function clearHeldOrder(key: string | null) {
     if (!key) return;
@@ -519,27 +515,26 @@ export default function BarTillPage() {
     });
   }
 
-  // Changing who's serving from the header chip. On a Cash/Card basket, that tab
-  // belongs to the old server — park it under them and bring up the new server's.
+  // Changing who's serving (header chip, or the first pick). The basket on screen belongs
+  // to the old server — park it under them and bring up the new server's, if they have one.
   function switchServer(u: string) {
-    if (view === 'sale' && !member && volunteer && u !== volunteer) {
-      const oldKey = `staff:${volunteer}`;
+    if (u !== volunteer) {
+      const held = heldOrders.get(`staff:${u}`);
       setHeldOrders((prev) => {
         const next = new Map(prev);
-        if (basket.length > 0) next.set(oldKey, basket); else next.delete(oldKey);
+        if (volunteer) {
+          if (basket.length > 0) next.set(`staff:${volunteer}`, basket); else next.delete(`staff:${volunteer}`);
+        }
+        next.delete(`staff:${u}`);
         return next;
       });
-      setBasket(heldOrders.get(`staff:${u}`) ?? []);
+      setBasket(volunteer ? (held ?? []) : (held ?? basket));
     }
     setServer(u);
   }
 
   function startAction(action: ServerAction, server: string) {
-    if (action === 'cashcard') {
-      setMember(null); setBasket(heldOrders.get(`staff:${server}`) ?? []); setActiveCat('beer'); setView('sale');
-    } else if (action === 'topup') {
-      setView('topup');
-    } else if (action === 'endofday') {
+    if (action === 'endofday') {
       requireStaff('dayend', 'Day End', server, () => { setDayEndSuccess(null); loadReport(); });
     } else if (action === 'cashmovement') {
       requireStaff('cashmovement', 'Cash Movement', server, () => setView('cashmovement'));
@@ -558,35 +553,35 @@ export default function BarTillPage() {
 
   // A name tapped on the full-screen Who's Serving picker.
   function chooseVolunteer(u: string) {
-    setServer(u);
+    switchServer(u);
     const action = pendingAction;
     setPendingAction(null);
     if (action) startAction(action, u);
-    else setView('person');
+    else setView('sale');
   }
 
-  // Returns to the till (person picker) for the next customer, parking whatever
-  // basket is on screen so it can be resumed later.
-  // skipHold is set by completeSale, which has already cleared/emptied the basket
-  // itself after a successful sale — without it, this would re-park the very
-  // basket that was just paid for (a stale closure would still see it as full).
-  function backToPersonPicker(skipHold = false) {
-    if (!skipHold) holdCurrentOrder();
-    setView('person'); setMember(null); setBasket([]); setPersonSearch('');
-    setShowRefund(false); setRefundAmt('');
+  // Back to the till screen. The basket is left alone (it belongs to whoever's serving) —
+  // a sale clears it itself once it has gone through. Anything half-done for a member
+  // (the Pay by Account dialog, Member Services, a refund) is dropped.
+  function backToTill() {
+    setView('sale'); setMember(null);
+    setShowPayPicker(false); setAccountDialog(false); setTopUpOpen(false); setScanForPin(false);
+    setShowRefund(false); setRefundAmt(''); setRefundConfirmPence(null);
     setMemberProof(null);
     setStaffSession(null);
   }
 
   // ── basket / pricing helpers ─────────────────────────────────────────────────
-  // unitPrice is what's actually charged (net); unitGrossPrice is what a visitor/
-  // list price would be under the active mode — the difference is the member's
-  // discount, shown on the basket and carried into the sale record.
-  const unitPrice = (p: BarProduct) => priceItem(p, pricingConfig, !!member).netPence;
-  const unitGrossPrice = (p: BarProduct) => priceItem(p, pricingConfig, !!member).grossPence;
+  // The basket on screen is priced as a non-member sale (Pay by Cash / Pay by Card).
+  // Only Pay by Account applies member pricing — memberBasketTotal is what the member
+  // is charged there, and memberBasketGross the list price it's discounted from.
+  const unitPrice = (p: BarProduct) => priceItem(p, pricingConfig, false).netPence;
+  const unitGrossPrice = (p: BarProduct) => priceItem(p, pricingConfig, false).grossPence;
   const basketTotal = basket.reduce((s, l) => s + unitPrice(l.product) * l.qty, 0);
   const basketGross = basket.reduce((s, l) => s + unitGrossPrice(l.product) * l.qty, 0);
   const basketDiscount = basketGross - basketTotal;
+  const memberBasketTotal = basket.reduce((s, l) => s + priceItem(l.product, pricingConfig, true).netPence * l.qty, 0);
+  const memberBasketGross = basket.reduce((s, l) => s + priceItem(l.product, pricingConfig, true).grossPence * l.qty, 0);
   // What the member can actually spend right now — the real (possibly stale) balance
   // when online, or only what's been topped up this offline session when not (see
   // offlineWalletDeltas above; never the stale cached balance while offline).
@@ -612,12 +607,39 @@ export default function BarTillPage() {
     setError(''); return true;
   }
 
-  // Opens a member's basket — resumes their held order if any. withProof is set when
-  // they were found by scanning their card.
-  function selectMember(m: BarAccount, withProof: MemberProof | null = null) {
-    setMember(m); setBasket(heldOrders.get(`member:${m.userName}`) ?? []); setActiveCat('beer');
-    setShowRefund(false); setView('sale');
-    setMemberProof(withProof);
+  // ── Member account: find the member, then the Pay by Account dialog ──────────
+  // The search box (MemberSearch) opens first. A member found by scanning their current
+  // card is already proven; anyone else is asked for their card or PIN (ProofDialog) before
+  // the dialog opens — unless the person serving approves it instead.
+  function startMemberPayment() {
+    if (basket.length === 0) return;
+    setError('');
+    setShowPayPicker(true);
+  }
+  function memberPicked(person: BarAccount, scanProof: MemberProof | null, message?: string) {
+    setShowPayPicker(false);
+    setMember(person);
+    setMemberProof(scanProof);
+    setError(message ?? '');
+    whenCardsReady(() => {
+      if (needsProof(person.userName)) {
+        setProofDialog({ purpose: 'pay', onProven: () => { setProofDialog(null); setAccountDialog(true); } });
+      } else {
+        setAccountDialog(true);
+      }
+    });
+  }
+  function cancelMemberPayment() {
+    setAccountDialog(false); setTopUpOpen(false); setMember(null); setMemberProof(null); setError('');
+  }
+  // Member Services: a member found by search or scan
+  function servicesMemberPicked(person: BarAccount, scanProof: MemberProof | null, message?: string) {
+    setMember(person);
+    setMemberProof(scanProof);
+    setError(message ?? '');
+  }
+  function servicesChangeMember() {
+    setMember(null); setMemberProof(null); setShowRefund(false); setRefundAmt(''); setStaffSession(null); setError('');
   }
 
   // ── card / PIN proof (see the header comment) ──────────────────────────────
@@ -695,6 +717,15 @@ export default function BarTillPage() {
       setProofDialog({ purpose: 'card', onProven: () => { setProofDialog(null); setShowAssignCard(true); } });
     });
   }
+  // Set PIN: only once their card has been scanned (that's the proof it's really them —
+  // see /api/bar/pin/set). Asks for the scan first if the member was found by typing.
+  function startSetPin() {
+    const onScreen = member;
+    if (!onScreen) return;
+    if (proof && proof.userName === onScreen.userName && proof.cardCode) { setShowSetPin(true); return; }
+    setError('');
+    setScanForPin(true);
+  }
   // The card's now theirs: update the till's copy (so scans work straight away, offline
   // too) and count the new card as their proof for this basket.
   async function cardAssigned(userName: string, code: string, issuedAt: string, issuedBy: string) {
@@ -757,29 +788,11 @@ export default function BarTillPage() {
     if (!current || current.action !== action || !current.proof) return undefined;
     return current.proof;
   }
-  // Cash/Card resumes whoever's serving's held tab, if they have one (see startAction).
-  function openCashCardTab() {
-    withServer('cashcard');
-  }
-
-  // The single "← Back" button's destination depends on how the current screen was
-  // reached, not just which screen it is:
-  //  - Who's Serving opened for a Cash/Card tab -> Home (cancels starting the tab)
-  //  - Who's Serving opened for a Top Up, or the Top Up screen itself -> Basket
-  //    (cancels just the top-up, keeps the member/basket you were already on)
-  //  - everything else (Basket, Sales, Report, Products) -> Home
+  // The single "← Back" button: Who's Serving opened for an action cancels it; every
+  // other screen goes back to the till.
   function handleBack() {
-    if (view === 'volunteer' && pendingAction === 'topup') {
-      setPendingAction(null);
-      setView('sale');
-      return;
-    }
-    if (view === 'topup') {
-      setView('sale');
-      return;
-    }
     setPendingAction(null);
-    backToPersonPicker();
+    backToTill();
   }
 
   // ask false = staff have already confirmed (the cash dialog, the offline card dialog,
@@ -790,30 +803,30 @@ export default function BarTillPage() {
     const items = basket.map((l) => ({ productId: l.product.id, qty: l.qty }));
     // Every sale is stored against whoever's serving — the till asks as soon as it opens.
     const staffForSale = volunteer;
+    // Only Pay by Account is attributed to a member (and gets member prices). Cash and card
+    // sales are anonymous, at the list price shown on the basket.
+    const payee = mode === 'wallet' ? member : null;
+    if (mode === 'wallet' && !payee) return;
+    const total = payee ? memberBasketTotal : basketTotal;
 
     if (mode === 'cash' && ask) {
-      setCashDue({ amountPence: basketTotal, onConfirm: () => { setCashDue(null); completeSale('cash', false); } });
-      return;
-    }
-    // Card or PIN first if they need one, then confirm the amount
-    if (mode === 'wallet' && ask && member) {
-      withProof('pay', () => setWalletDue({ amountPence: basketTotal, balancePence: availableBalancePence, onConfirm: () => { setWalletDue(null); completeSale('wallet', false); } }));
+      setCashDue({ amountPence: total, onConfirm: () => { setCashDue(null); completeSale('cash', false); } });
       return;
     }
     if (mode === 'card' && ask && offline) {
-      setOfflineCard({ amountPence: basketTotal, onConfirm: () => { setOfflineCard(null); completeSale('card', false); } });
+      setOfflineCard({ amountPence: total, onConfirm: () => { setOfflineCard(null); completeSale('card', false); } });
       return;
     }
     if (mode === 'card' && ask && terminalEnabled && !offline) {
       const orderKey = currentOrderKey();
       await startTerminal(
-        { kind: 'sale', expectedPence: basketTotal, staff: staffForSale, userName: member ? member.userName : undefined, items },
+        { kind: 'sale', expectedPence: total, staff: staffForSale, items },
         () => {
           setTerminalPay(null);
           clearHeldOrder(orderKey);
           setBasket([]);
           load();
-          backToPersonPicker(true);
+          backToTill();
         },
         () => {
           setTerminalPay(null);
@@ -826,53 +839,55 @@ export default function BarTillPage() {
     setBusy(true); setError('');
     try {
       if (offline) {
-        if (mode === 'wallet') {
-          if (!member) return;
+        if (payee) {
           // Never against the stale cached balance — only what's been topped up
           // during this offline window (see offlineWalletDeltas above).
-          const available = offlineWalletDeltas[member.userName] ?? 0;
-          if (available < basketTotal) {
+          const available = offlineWalletDeltas[payee.userName] ?? 0;
+          if (available < total) {
             setError('Insufficient offline balance — only top-ups made this session can be spent while offline.');
             return;
           }
-          await enqueue({ id: newQueueId(), createdAt: Date.now(), kind: 'purchase', userName: member.userName, staff: staffForSale, amountPence: -basketTotal, items, ...queuedCards(member.userName) });
-          addOfflineWalletDelta(member.userName, -basketTotal);
+          await enqueue({ id: newQueueId(), createdAt: Date.now(), kind: 'purchase', userName: payee.userName, staff: staffForSale, amountPence: -total, items, ...queuedCards(payee.userName) });
+          addOfflineWalletDelta(payee.userName, -total);
         } else {
           // Cash/card never touches a balance, so it's always safe to queue offline
-          // regardless of who's buying.
-          await enqueue({ id: newQueueId(), createdAt: Date.now(), kind: 'sale', method: mode, items, staff: staffForSale, userName: member?.userName, grossPence: basketGross, netPence: basketTotal, discountPence: basketDiscount });
+          await enqueue({ id: newQueueId(), createdAt: Date.now(), kind: 'sale', method: mode as 'card' | 'cash', items, staff: staffForSale, userName: undefined, grossPence: basketGross, netPence: basketTotal, discountPence: basketDiscount });
         }
         refreshQueuedCount();
         clearHeldOrder(currentOrderKey());
         setBasket([]);
-        backToPersonPicker(true);
+        backToTill();
         return;
       }
 
       let res;
-      if (mode === 'wallet') {
-        if (!member) return;
+      if (payee) {
         res = await fetch('/api/bar/purchase', { method: 'POST', headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ userName: member.userName, items, staff: staffForSale, proof: proofFor(member.userName) }) });
+          body: JSON.stringify({ userName: payee.userName, items, staff: staffForSale, proof: proofFor(payee.userName) }) });
       } else {
-        // member is only ever set here for "Pay by Card" — attributes the sale to
-        // them (member pricing, history) without touching their wallet.
         res = await fetch('/api/bar/sale', { method: 'POST', headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ method: mode, items, staff: staffForSale, userName: member?.userName }) });
+          body: JSON.stringify({ method: mode, items, staff: staffForSale }) });
       }
       const data = await res.json();
       if (!res.ok) { handleProofRefused(data); throw new Error(data.error || 'Sale failed'); }
       clearHeldOrder(currentOrderKey());
       setBasket([]);
       await load();
-      backToPersonPicker(true);
+      backToTill();
     } catch (err: any) { setError(err.message); } finally { setBusy(false); }
   }
 
+  // Pay by Account dialog → Pay: card or PIN again if the proof has since been refused,
+  // then straight through (the dialog is the confirmation).
+  function payFromAccount() {
+    withProof('pay', () => completeSale('wallet', false));
+  }
+
   // A top-up is stored against whoever's serving for audit (see doTopUp) — the name
-  // is in the header, so a wrong one is visible without asking every time.
+  // is in the header, so a wrong one is visible without asking every time. Opens the
+  // keypad over the Pay by Account dialog or Member Services.
   function openTopUp() {
-    withProof('topup', () => withServer('topup'));
+    withProof('topup', () => setTopUpOpen(true));
   }
 
   async function doTopUp(amountPence: number, paymentMethod: 'cash' | 'card', ask = true) {
@@ -893,7 +908,7 @@ export default function BarTillPage() {
           const balance = c.result ? c.result.balancePence : undefined;
           if (typeof balance === 'number') setMember((m) => (m ? { ...m, balancePence: balance } : m));
           load();
-          setView('sale');
+          setTopUpOpen(false);
         },
         () => {
           setTerminalPay(null);
@@ -908,19 +923,17 @@ export default function BarTillPage() {
         await enqueue({ id: newQueueId(), createdAt: Date.now(), kind: 'topup', userName: member.userName, staff: volunteer, amountPence, paymentMethod, ...queuedCards(member.userName) });
         addOfflineWalletDelta(member.userName, amountPence);
         refreshQueuedCount();
-        setView('sale');
+        setTopUpOpen(false);
         return;
       }
       const res = await fetch('/api/bar/topup', { method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ userName: member.userName, amountPence, staff: volunteer, paymentMethod, proof: proofFor(member.userName) }) });
       const data = await res.json();
       if (!res.ok) { handleProofRefused(data); throw new Error(data.error || 'Top-up failed'); }
-      // Back to the product list (not the person picker) with the fresh balance —
-      // topping up is usually followed straight by a purchase for the same member,
-      // and the basket (if anything was already tapped) stays intact.
+      // Back to the Pay by Account dialog / Member Services with the fresh balance
       setMember((m) => (m ? { ...m, balancePence: data.balancePence } : m));
       await load();
-      setView('sale');
+      setTopUpOpen(false);
     } catch (err: any) { setError(err.message); } finally { setBusy(false); }
   }
 
@@ -966,7 +979,7 @@ export default function BarTillPage() {
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Failed to record cash movement');
       await load();
-      setView('person');
+      setView('sale');
     } catch (err: any) { setError(err.message); } finally { setBusy(false); }
   }
   async function loadSales() {
@@ -1024,9 +1037,7 @@ export default function BarTillPage() {
   }
 
   // Every club member, merged with their real balance where one exists (0/no
-  // account otherwise), filtered by the search box, and sorted so existing
-  // cash members (lowest balance first, then name — a top-up reminder) come
-  // before the much larger block of members who've never opened one (A-Z).
+  // account otherwise) — what MemberSearch filters once two letters are typed.
   function barPersonName(userName: string): string {
     const found = barPersons.find((b) => b.userName === userName);
     return found ? found.fullName : userName;
@@ -1037,14 +1048,6 @@ export default function BarTillPage() {
     const bal = balanceByUser.get(m.userName.toLowerCase());
     return { userName: m.userName, fullName: m.fullName, balancePence: bal ?? 0, hasAccount: bal !== undefined };
   });
-  const q = personSearch.trim().toLowerCase();
-  const sortedPeople = allPeople
-    .filter((m) => !q || m.fullName.toLowerCase().includes(q))
-    .sort((a, b) => {
-      if (a.hasAccount !== b.hasAccount) return a.hasAccount ? -1 : 1;
-      if (a.hasAccount) return a.balancePence - b.balancePence || a.fullName.localeCompare(b.fullName);
-      return a.fullName.localeCompare(b.fullName);
-    });
 
   // Who a scanned QR is, and whether it proves they're here. A current membership card
   // (BHBC1.…) is proof; it's checked against the hash of each member's current card, so
@@ -1085,29 +1088,21 @@ export default function BarTillPage() {
     return { message: 'QR code did not match a member.' };
   }
 
-  async function handleScan(value: string) {
-    setShowScanner(false);
-    const result = await readScan(value);
-    if (result.person) selectMember(result.person, result.proof ?? null);
-    if (result.message) beep('error');
-    setError(result.message ?? '');
-  }
-
-  // A plug-in scanner (src/hooks/useCardScanner.ts). On the member list it picks the member,
-  // like the Scan button. On a member's sale their own card proves it's them, so Pay by
-  // Account won't ask again. While a card/PIN dialog is open, the dialog takes the scan.
+  // A plug-in scanner (src/hooks/useCardScanner.ts) in Member Services, once a member has
+  // been picked: their own card proves it's them (Set PIN, Assign new card and Top Up then
+  // won't ask again). Everywhere else a scan is taken by the member search box or the
+  // card/PIN dialog that's open, so the till itself ignores scans.
   useCardScanner(async (code) => {
-    if (view === 'person') { handleScan(code); return; }
     const result = await readScan(code);
     if (member && result.proof && result.proof.userName === member.userName) { setMemberProof(result.proof); setError(''); return; }
     if (member && result.person && result.person.userName !== member.userName) {
       beep('error');
-      setError(`That’s ${result.person.fullName}’s card — go back to the member list to serve them.`);
+      setError(`That’s ${result.person.fullName}’s card — choose another member to look after them.`);
       return;
     }
     if (result.message) beep('error');
     setError(result.message ?? '');
-  }, (view === 'person' || (view === 'sale' && !!member)) && !proofDialog && !staffDialog && !showSetPin && !showAssignCard && !terminalPay && !voidDialog);
+  }, view === 'membership' && !!member && !proofDialog && !staffDialog && !showSetPin && !showAssignCard && !terminalPay && !voidDialog && !topUpOpen && !scanForPin);
 
   // On a Day End or Cash Movement the person serving has confirmed it's them — keep it them
   const serverLocked = !!staffSession && !!staffSession.proof && (view === 'report' || view === 'cashmovement');
@@ -1130,17 +1125,6 @@ export default function BarTillPage() {
 
         {help && <BarHelpPanel topic={help.topic} onClose={() => setHelp(null)} />}
 
-        {terminalPay && (
-          <BarTerminalPayment
-            key={terminalPay.checkout.id}
-            checkout={terminalPay.checkout}
-            notice={terminalPay.notice}
-            onPaid={terminalPay.onPaid ? terminalPay.onPaid : resumedTerminalPaid}
-            onCancelled={() => setTerminalPay(null)}
-            onManual={terminalPay.onManual}
-          />
-        )}
-
         {voidDialog && (
           <VoidSaleDialog sale={voidDialog.sale} done={voidDialog.done} error={voidDialog.error} busy={busy}
             onConfirm={() => doVoid(voidDialog.sale)} onClose={() => { setVoidDialog(null); setStaffSession(null); }} />
@@ -1156,7 +1140,12 @@ export default function BarTillPage() {
             readScan={readScan}
             onPinLocked={markPinLocked}
             onProven={(p) => { setMemberProof(p); proofDialog.onProven(); }}
-            onClose={() => setProofDialog(null)}
+            onClose={() => {
+              const wasPay = proofDialog.purpose === 'pay';
+              setProofDialog(null);
+              // Cancelled before the Pay by Account dialog opened — forget the member too
+              if (wasPay && !accountDialog) { setMember(null); setMemberProof(null); }
+            }}
           />
         )}
 
@@ -1169,7 +1158,7 @@ export default function BarTillPage() {
             readScan={readScan}
             onPinLocked={() => markPinLocked(staffDialog.server)}
             onProven={staffDialog.onProven}
-            onClose={() => { setStaffDialog(null); if (view === 'volunteer') setView('person'); }}
+            onClose={() => { setStaffDialog(null); if (view === 'volunteer') setView('sale'); }}
           />
         )}
 
@@ -1194,31 +1183,65 @@ export default function BarTillPage() {
           />
         )}
 
-        {walletDue && member && (
-          <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
-            <div className="relative w-full max-w-sm rounded-xl bg-white p-6 text-center shadow-xl">
-              <BarHelpLink topic="paying" className="absolute top-3 right-3" />
-              <p className="text-sm text-gray-700">Pay by account — {member.fullName}</p>
-              <p className="text-4xl font-bold text-gray-900 my-2">{fmt(walletDue.amountPence)}</p>
-              <div className="mt-3 rounded-lg border border-gray-200 p-3 text-sm text-gray-900 space-y-1">
-                <div className="flex justify-between"><span>On the account now</span><span>{fmt(walletDue.balancePence)}</span></div>
-                <div className="flex justify-between"><span>This sale</span><span>−{fmt(walletDue.amountPence)}</span></div>
-                <div className="flex justify-between border-t border-gray-200 pt-1 font-semibold">
-                  <span>Left after this sale</span><span>{fmt(walletDue.balancePence - walletDue.amountPence)}</span>
-                </div>
+        {/* Pay by Member account, step 1: find the member (nothing is listed until two letters are typed) */}
+        {showPayPicker && (
+          <div className="fixed inset-0 z-50 flex items-start sm:items-center justify-center overflow-y-auto bg-black/50 p-4">
+            <div className="relative w-full max-w-md rounded-xl bg-white p-5 shadow-xl">
+              <div className="flex items-center justify-between mb-3">
+                <h2 className="text-lg font-bold text-gray-900">Pay by Member account</h2>
+                <button onClick={() => setShowPayPicker(false)} className="text-gray-500 hover:text-gray-700 text-xl leading-none" aria-label="Cancel">✕</button>
               </div>
-              <div className="mt-5 flex flex-col gap-2">
-                <button onClick={walletDue.onConfirm} disabled={busy}
-                  className="py-3 rounded-lg bg-green-600 text-white font-semibold hover:bg-green-700 disabled:opacity-50">
-                  Pay {fmt(walletDue.amountPence)} from the account
-                </button>
-                <button onClick={() => setWalletDue(null)} disabled={busy}
-                  className="py-2 rounded-lg border border-gray-300 bg-white font-medium text-gray-900 hover:bg-gray-50 disabled:opacity-50">
-                  Cancel
-                </button>
-              </div>
+              <p className="text-sm text-gray-700 mb-3">{fmt(basketTotal)} at list price — member prices show on the next screen.</p>
+              <MemberSearch people={allPeople} readScan={readScan} onPick={memberPicked} />
+              <button onClick={() => setShowPayPicker(false)}
+                className="mt-4 w-full py-2 rounded-lg border border-gray-300 bg-white font-medium text-gray-900 hover:bg-gray-50">Cancel</button>
             </div>
           </div>
+        )}
+
+        {/* Pay by Member account, step 2: the account, with Top Up if the balance isn't enough */}
+        {accountDialog && member && (
+          <AccountPayDialog
+            member={member}
+            totalPence={memberBasketTotal}
+            grossPence={memberBasketGross}
+            balancePence={availableBalancePence}
+            offline={offline}
+            busy={busy}
+            error={topUpOpen ? '' : error}
+            onPay={payFromAccount}
+            onTopUp={openTopUp}
+            onCancel={cancelMemberPayment}
+          />
+        )}
+
+        {topUpOpen && member && (
+          <div className="fixed inset-0 z-50 flex items-start justify-center overflow-y-auto bg-black/50 p-4">
+            <div className="w-full max-w-sm">
+              <TopUp member={member} busy={busy} initialPence={accountDialog ? Math.max(0, memberBasketTotal - availableBalancePence) : 0} onConfirm={doTopUp} />
+              {error && <div className="mt-2 p-3 bg-red-50 border border-red-200 text-red-700 rounded text-sm">{error}</div>}
+              <button onClick={() => { setTopUpOpen(false); setError(''); }} disabled={busy}
+                className="mt-2 w-full py-2 rounded-lg border border-gray-300 bg-white font-medium text-gray-900 hover:bg-gray-50 disabled:opacity-50">Cancel</button>
+            </div>
+          </div>
+        )}
+
+        {scanForPin && member && (
+          <QrScanModal
+            title={`Scan ${member.fullName}’s card to set a PIN`}
+            onClose={() => setScanForPin(false)}
+            onScan={async (code) => {
+              setScanForPin(false);
+              const result = await readScan(code);
+              if (result.proof && result.proof.userName === member.userName) {
+                setMemberProof(result.proof); setError(''); setShowSetPin(true);
+                return;
+              }
+              beep('error');
+              if (result.person && result.person.userName !== member.userName) setError(`That’s ${result.person.fullName}’s card, not ${member.fullName}’s.`);
+              else setError(result.message || 'That card can’t be used to set a PIN.');
+            }}
+          />
         )}
 
         {refundConfirmPence !== null && member && (
@@ -1272,6 +1295,17 @@ export default function BarTillPage() {
           </div>
         )}
 
+        {terminalPay && (
+          <BarTerminalPayment
+            key={terminalPay.checkout.id}
+            checkout={terminalPay.checkout}
+            notice={terminalPay.notice}
+            onPaid={terminalPay.onPaid ? terminalPay.onPaid : resumedTerminalPaid}
+            onCancelled={() => setTerminalPay(null)}
+            onManual={terminalPay.onManual}
+          />
+        )}
+
         {/* Offline / queued-sales banner — separate from the site-wide OfflineBanner,
             since this one also shows the queue and offers a manual sync. */}
         {(offline || queuedCount > 0) && (
@@ -1310,17 +1344,17 @@ export default function BarTillPage() {
                 Serving: <span className="font-semibold">{barPersonName(volunteer)}</span> <span className="text-blue-700 underline">Change</span>
               </button>
             )}
-            {view !== 'person' && !(view === 'volunteer' && !volunteer && barPersons.length > 0) && (
+            {view !== 'sale' && !(view === 'volunteer' && !volunteer && barPersons.length > 0) && (
               <button onClick={handleBack}
                 className="px-3 py-2 text-sm border border-gray-300 rounded-md bg-white hover:bg-gray-50">← Back</button>
             )}
-            {view === 'person' && (
+            {view === 'sale' && (
               <>
                 <button onClick={loadSales} className="px-3 py-2 text-sm border border-gray-300 rounded-md bg-white hover:bg-gray-50">Sales</button>
                 <button onClick={openEndOfDay} className="px-3 py-2 text-sm border border-gray-300 rounded-md bg-white hover:bg-gray-50">Dayend</button>
                 <button onClick={() => setView('products')} className="px-3 py-2 text-sm border border-gray-300 rounded-md bg-white hover:bg-gray-50">Products</button>
                 <button onClick={openCashMovement} className="px-3 py-2 text-sm border border-gray-300 rounded-md bg-white hover:bg-gray-50">Cash Movement</button>
-                <button onClick={openMembershipFees} disabled={offline} className="px-3 py-2 text-sm border border-gray-300 rounded-md bg-white hover:bg-gray-50 disabled:opacity-50">Membership Fees</button>
+                <button onClick={openMembershipFees} disabled={offline} className="px-3 py-2 text-sm border border-gray-300 rounded-md bg-white hover:bg-gray-50 disabled:opacity-50">Member Services</button>
                 {isBarTillLogin && (
                   // Sits where Back is on every other screen, so a double tap would sign the
                   // till out — and that also clears who's serving for the session.
@@ -1376,7 +1410,7 @@ export default function BarTillPage() {
                   className={`relative py-4 rounded-xl border-2 font-semibold text-gray-900 hover:shadow-md transition-colors ${
                     b.userName === volunteer ? 'border-blue-500 ring-2 ring-blue-200 bg-blue-50' : 'border-gray-300 bg-white hover:border-blue-400'
                   }`}>
-                  {pendingAction === 'cashcard' && heldOrders.has(`staff:${b.userName}`) && (
+                  {b.userName !== volunteer && heldOrders.has(`staff:${b.userName}`) && (
                     <span title="Order waiting" className="absolute top-2 right-2 h-2.5 w-2.5 rounded-full bg-amber-400" />
                   )}
                   {b.fullName}
@@ -1387,51 +1421,7 @@ export default function BarTillPage() {
           </div>
         )}
 
-        {/* ── PERSON: full member list, search-filterable, + Non Member ──────── */}
-        {view === 'person' && (
-          <>
-            <div className="flex gap-2 mb-3">
-              <input
-                value={personSearch}
-                onChange={(e) => setPersonSearch(e.target.value)}
-                placeholder="Search members…"
-                className="flex-1 border border-gray-300 rounded-lg px-4 py-3 text-base"
-              />
-              <button onClick={() => setShowScanner(true)}
-                className="px-4 py-3 rounded-lg border-2 border-blue-300 bg-blue-50 text-blue-800 font-medium hover:bg-blue-100">
-                Scan
-              </button>
-            </div>
-            {showScanner && <QrScanModal onScan={handleScan} onClose={() => setShowScanner(false)} />}
-            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-4">
-              <button onClick={openCashCardTab}
-                className="relative p-4 rounded-xl border-2 border-amber-300 bg-amber-50 text-left hover:border-amber-500 hover:shadow-md transition-colors">
-                {volunteer && heldOrders.has(`staff:${volunteer}`) && (
-                  <span title="Order waiting" className="absolute top-2 right-2 h-2.5 w-2.5 rounded-full bg-amber-500" />
-                )}
-                <div className="font-semibold text-amber-900">Cash / Card</div>
-                <div className="text-sm text-amber-700">No member account</div>
-              </button>
-              {sortedPeople.map((m) => (
-                <button key={m.userName} onClick={() => selectMember(m)}
-                  className={`relative p-4 rounded-xl border border-gray-200 ${
-                    !m.hasAccount ? 'border-l-4 border-l-gray-300' : m.balancePence <= 200 ? 'border-l-4 border-l-red-400' : 'border-l-4 border-l-green-400'
-                  } bg-white text-left hover:border-green-400 hover:shadow-md transition-colors`}>
-                  {heldOrders.has(`member:${m.userName}`) && (
-                    <span title="Order waiting" className="absolute top-2 right-2 h-2.5 w-2.5 rounded-full bg-amber-400" />
-                  )}
-                  <div className="font-semibold text-gray-900 truncate">{m.fullName}</div>
-                  <div className={`text-lg font-bold ${!m.hasAccount ? 'text-gray-400' : m.balancePence <= 200 ? 'text-red-600' : 'text-green-700'}`}>
-                    {m.hasAccount ? fmt(m.balancePence) : 'No account yet'}
-                  </div>
-                </button>
-              ))}
-              {sortedPeople.length === 0 && <p className="text-gray-400 text-sm col-span-full py-6 text-center">No members match "{personSearch}".</p>}
-            </div>
-          </>
-        )}
-
-        {/* ── SALE (product grid + basket, priced/actioned per buyer) ─────────── */}
+        {/* ── SALE: the till — product grid + basket; no member is known until Member account ── */}
         {view === 'sale' && (
           <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
             <div className="md:col-span-2">
@@ -1454,24 +1444,7 @@ export default function BarTillPage() {
               </div>
             </div>
             <div className="bg-white border border-gray-200 rounded-xl p-4 h-fit">
-              <div className="text-sm font-semibold text-gray-700 mb-2">
-                {member ? `Charge to ${member.fullName}` : 'Non-member sale'}
-              </div>
-              {member && proof && proof.userName === member.userName ? (
-                <div className="-mt-1 mb-2 text-xs text-green-700">
-                  ✓ {proof.serverApproval ? `Approved by ${barPersonName(volunteer)}` : proof.cardCode ? 'Card scanned' : 'PIN entered'}
-                  {proof.cardCode && !offline && (
-                    <button onClick={() => setShowSetPin(true)} className="ml-2 text-blue-700 underline">
-                      {tillCardFor(member.userName)?.hasPin ? 'Change PIN' : 'Set PIN'}
-                    </button>
-                  )}
-                </div>
-              ) : member && tillCardFor(member.userName)?.proofRequired ? (
-                <div className="-mt-1 mb-2 text-xs text-gray-600">Card or PIN needed to pay from or top up the account</div>
-              ) : null}
-              {member && !offline && (
-                <button onClick={startAssignCard} className="-mt-1 mb-2 text-xs text-blue-700 underline">Assign new card</button>
-              )}
+              <div className="text-sm font-semibold text-gray-700 mb-2">Sale</div>
               {basket.length === 0 ? <p className="text-gray-400 text-sm py-4">Tap items to add.</p> : (
                 <div className="space-y-2">
                   {basket.map((l) => (
@@ -1506,71 +1479,59 @@ export default function BarTillPage() {
                   </div>
                 )}
               </div>
-              {member && (
-                <div className={`text-sm mt-1 ${availableBalancePence < basketTotal ? 'text-red-600 font-medium' : 'text-gray-600'}`}>
-                  {offline ? (
-                    <>Offline balance {fmt(availableBalancePence)} (top-ups made this session only){availableBalancePence < basketTotal ? ' — insufficient' : ''}</>
-                  ) : (
-                    <>Balance {fmt(availableBalancePence)}{availableBalancePence < basketTotal ? ' — insufficient, top up first' : ''}</>
-                  )}
-                </div>
-              )}
 
-              {/* Action buttons — differ for a member vs a non-member */}
-              {member ? (
-                <div className="grid grid-cols-3 gap-2 mt-3">
-                  <button onClick={openTopUp} disabled={busy}
-                    className="py-3 rounded-lg bg-amber-600 text-white font-semibold hover:bg-amber-700 disabled:opacity-50 text-sm">Top Up</button>
-                  <button onClick={() => completeSale('wallet')} disabled={busy || basket.length === 0 || availableBalancePence < basketTotal}
-                    className="py-3 rounded-lg bg-green-600 text-white font-semibold hover:bg-green-700 disabled:opacity-50 text-sm">
-                    {busy ? 'Saving…' : `Pay by Account`}
-                  </button>
-                  <button onClick={() => completeSale('card')} disabled={busy || basket.length === 0}
-                    className="py-3 rounded-lg bg-blue-600 text-white font-semibold hover:bg-blue-700 disabled:opacity-50 text-sm">
-                    {busy ? 'Saving…' : `Pay by Card`}
-                  </button>
-                  {!showRefund ? (
-                    <button onClick={() => requireStaff('refund', 'Refund cash', volunteer, () => { setShowRefund(true); setRefundAmt(''); setError(''); })} disabled={offline}
-                      className="col-span-3 py-2 text-sm text-red-600 font-medium disabled:opacity-50" title={offline ? 'Refunds need a live connection' : undefined}>Refund cash…</button>
-                  ) : (
-                    <div className="col-span-3 flex items-center gap-2 flex-wrap pt-1">
-                      <span className="text-sm text-gray-600">£</span>
-                      <input value={refundAmt} onChange={(e) => setRefundAmt(e.target.value)} inputMode="decimal" placeholder="0.00"
-                        className="border border-gray-300 rounded px-2 py-1.5 text-sm w-24" />
-                      <button onClick={askRefund} disabled={busy} className="px-3 py-1.5 bg-red-600 text-white rounded text-sm font-medium disabled:opacity-50">
-                        {busy ? 'Refunding…' : 'Refund cash'}
-                      </button>
-                      <button onClick={() => { setShowRefund(false); setStaffSession(null); }} className="text-sm text-gray-500">Cancel</button>
-                    </div>
-                  )}
-                </div>
-              ) : (
-                <div className="grid grid-cols-2 gap-2 mt-3">
-                  <button onClick={() => completeSale('cash')} disabled={busy || basket.length === 0}
-                    className="py-3 rounded-lg bg-amber-600 text-white font-semibold hover:bg-amber-700 disabled:opacity-50">
-                    {busy ? 'Saving…' : `Pay by Cash`}
-                  </button>
-                  <button onClick={() => completeSale('card')} disabled={busy || basket.length === 0}
-                    className="py-3 rounded-lg bg-blue-600 text-white font-semibold hover:bg-blue-700 disabled:opacity-50">
-                    {busy ? 'Saving…' : `Pay by Card`}
-                  </button>
-                </div>
-              )}
+              {/* Payment: cash and card are anonymous sales at list price; Member account finds the member next */}
+              <div className="grid grid-cols-3 gap-2 mt-3">
+                <button onClick={() => completeSale('cash')} disabled={busy || basket.length === 0}
+                  className="py-3 rounded-lg bg-amber-600 text-white font-semibold hover:bg-amber-700 disabled:opacity-50 text-sm">
+                  {busy ? 'Saving…' : 'Pay by Cash'}
+                </button>
+                <button onClick={() => completeSale('card')} disabled={busy || basket.length === 0}
+                  className="py-3 rounded-lg bg-blue-600 text-white font-semibold hover:bg-blue-700 disabled:opacity-50 text-sm">
+                  {busy ? 'Saving…' : 'Pay by Card'}
+                </button>
+                <button onClick={startMemberPayment} disabled={busy || basket.length === 0}
+                  className="py-3 rounded-lg bg-green-600 text-white font-semibold hover:bg-green-700 disabled:opacity-50 text-sm">
+                  Member account
+                </button>
+              </div>
             </div>
           </div>
         )}
-
-        {/* ── TOP UP ───────────────────────────────────────────────────────── */}
-        {view === 'topup' && member && <TopUp member={member} busy={busy} onConfirm={doTopUp} />}
 
         {/* ── CASH MOVEMENT: cash in/out of the till for a non-sale reason ────── */}
         {view === 'cashmovement' && (
           <CashMovementView categories={categories} products={products} busy={busy} onConfirm={doCashMovement} />
         )}
 
-        {/* ── MEMBERSHIP FEES: a submitted renewal paid in full, card or cash ──── */}
+        {/* ── MEMBER SERVICES: find a member, then Top Up / Refund / Set PIN / Assign card / renewal ── */}
         {view === 'membership' && (
-          <MembershipFeesView staff={volunteer} offline={offline} terminalEnabled={terminalEnabled} onDone={() => backToPersonPicker(true)} />
+          <MemberServicesView
+            people={allPeople}
+            readScan={readScan}
+            member={member}
+            proof={proof}
+            hasPin={member ? !!tillCardFor(member.userName)?.hasPin : false}
+            staff={volunteer}
+            serverName={barPersonName(volunteer)}
+            offline={offline}
+            busy={busy}
+            terminalEnabled={terminalEnabled}
+            refund={{
+              open: showRefund,
+              amount: refundAmt,
+              onAmount: setRefundAmt,
+              onStart: () => requireStaff('refund', 'Refund cash', volunteer, () => { setShowRefund(true); setRefundAmt(''); setError(''); }),
+              onSubmit: askRefund,
+              onCancel: () => { setShowRefund(false); setStaffSession(null); },
+            }}
+            onPick={servicesMemberPicked}
+            onChangeMember={servicesChangeMember}
+            onTopUp={openTopUp}
+            onSetPin={startSetPin}
+            onAssignCard={startAssignCard}
+            onDone={backToTill}
+          />
         )}
 
         {/* ── REPORT ───────────────────────────────────────────────────────── */}
@@ -2152,8 +2113,9 @@ function ServerPicker({ barPersons, sessionServers, current, heldTabFor, onChoos
   );
 }
 
-function TopUp({ member, busy, onConfirm }: { member: BarAccount; busy: boolean; onConfirm: (pence: number, paymentMethod: 'cash' | 'card') => void }) {
-  const [amount, setAmount] = useState('');       // pounds as typed
+function TopUp({ member, busy, initialPence = 0, onConfirm }: { member: BarAccount; busy: boolean; initialPence?: number; onConfirm: (pence: number, paymentMethod: 'cash' | 'card') => void }) {
+  // initialPence pre-fills the amount (the shortfall, when opened from Pay by Account)
+  const [amount, setAmount] = useState(initialPence > 0 ? (initialPence / 100).toFixed(2) : '');       // pounds as typed
   const [paymentMethod, setPaymentMethod] = useState<'cash' | 'card'>('cash');
   const pence = Math.round(parseFloat(amount || '0') * 100);
   const keys = ['1', '2', '3', '4', '5', '6', '7', '8', '9', '.', '0', '⌫'];
@@ -2327,47 +2289,323 @@ function CashChangeDialog({ amountPence, onConfirm, onCancel }: { amountPence: n
   );
 }
 
-function MembershipFeesView({ staff, offline, terminalEnabled, onDone }: { staff: string; offline: boolean; terminalEnabled: boolean; onDone: () => void }) {
-  const [due, setDue] = useState<TillRenewalDue[] | null>(null);
+// A member as MemberSearch lists them: hasAccount is false until their first top-up
+type PersonRow = BarAccount & { hasAccount?: boolean };
+
+// Member search: nothing is listed until at least two letters are typed. The Scan button
+// opens the camera, and a plug-in scanner works too; a current membership card counts as
+// proof the member is here (see readScan).
+function MemberSearch({ people, readScan, onPick }: {
+  people: PersonRow[];
+  readScan: (value: string) => Promise<{ person?: BarAccount; proof?: MemberProof; message?: string }>;
+  onPick: (person: BarAccount, proof: MemberProof | null, message?: string) => void;
+}) {
+  const [search, setSearch] = useState('');
+  const [scanning, setScanning] = useState(false);
+  const [message, setMessage] = useState('');
+  const term = search.trim().toLowerCase();
+  const matches = term.length >= 2
+    ? people.filter((p) => p.fullName.toLowerCase().includes(term)).sort((a, b) => a.fullName.localeCompare(b.fullName))
+    : [];
+
+  async function scanned(value: string) {
+    setScanning(false);
+    const result = await readScan(value);
+    if (result.message) beep('error');
+    if (result.person) { onPick(result.person, result.proof ?? null, result.message); return; }
+    setMessage(result.message || 'QR code did not match a member.');
+  }
+  // While the camera is open, QrScanModal takes a plug-in scanner's scan itself
+  useCardScanner(scanned, !scanning);
+
+  return (
+    <div>
+      <div className="flex gap-2 mb-3">
+        <input
+          value={search}
+          onChange={(e) => { setMessage(''); setSearch(e.target.value); }}
+          placeholder="Search members…"
+          autoFocus
+          className="flex-1 min-w-0 border border-gray-300 rounded-lg px-4 py-3 text-base"
+        />
+        <button onClick={() => { setMessage(''); setScanning(true); }}
+          className="px-4 py-3 rounded-lg border-2 border-blue-300 bg-blue-50 text-blue-800 font-medium hover:bg-blue-100">
+          Scan
+        </button>
+      </div>
+      {message && <p className="mb-2 text-sm text-red-600 font-medium">{message}</p>}
+      {term.length < 2 ? (
+        <p className="text-sm text-gray-600 py-2">Type at least two letters of the name, or scan the member&apos;s card.</p>
+      ) : matches.length === 0 ? (
+        <p className="text-sm text-gray-600 py-2">No members match &quot;{search.trim()}&quot;.</p>
+      ) : (
+        <div className="divide-y divide-gray-100 max-h-[50vh] overflow-y-auto border border-gray-200 rounded-lg">
+          {matches.map((m) => (
+            <button key={m.userName} onClick={() => onPick(m, null)}
+              className="w-full flex justify-between items-center gap-3 py-3 px-3 text-left hover:bg-gray-50">
+              <span className="font-medium text-gray-900 truncate">{m.fullName}</span>
+              <span className={`shrink-0 font-semibold ${!m.hasAccount ? 'text-gray-400' : m.balancePence <= 200 ? 'text-red-600' : 'text-green-700'}`}>
+                {m.hasAccount ? fmt(m.balancePence) : 'No account yet'}
+              </span>
+            </button>
+          ))}
+        </div>
+      )}
+      {scanning && <QrScanModal title="Scan member card" onScan={scanned} onClose={() => setScanning(false)} />}
+    </div>
+  );
+}
+
+// Pay by Account: the member's price and balance. Pay is greyed out until the balance
+// covers it; Top Up opens the keypad over this dialog. Sits under the other dialogs
+// (z-40) so the card/PIN, cash and Terminal dialogs show above it.
+function AccountPayDialog({ member, totalPence, grossPence, balancePence, offline, busy, error, onPay, onTopUp, onCancel }: {
+  member: BarAccount;
+  totalPence: number;
+  grossPence: number;
+  balancePence: number;
+  offline: boolean;
+  busy: boolean;
+  error: string;
+  onPay: () => void;
+  onTopUp: () => void;
+  onCancel: () => void;
+}) {
+  const enough = balancePence >= totalPence;
+  const discount = grossPence - totalPence;
+  return (
+    <div className="fixed inset-0 z-40 flex items-start sm:items-center justify-center overflow-y-auto bg-black/50 p-4">
+      <div className="relative w-full max-w-sm rounded-xl bg-white p-6 text-center shadow-xl">
+        <BarHelpLink topic="paying" className="absolute top-3 right-3" />
+        <p className="text-sm text-gray-700">Pay by account — {member.fullName}</p>
+        <p className="text-4xl font-bold text-gray-900 my-2">{fmt(totalPence)}</p>
+        {discount > 0 && (
+          <p className="text-sm text-green-700">Member price — {fmt(discount)} off the list price of {fmt(grossPence)}</p>
+        )}
+        <div className="mt-3 rounded-lg border border-gray-200 p-3 text-sm text-gray-900 space-y-1 text-left">
+          <div className="flex justify-between">
+            <span>{offline ? 'Offline balance (top-ups this session)' : 'On the account now'}</span><span>{fmt(balancePence)}</span>
+          </div>
+          <div className="flex justify-between"><span>This sale</span><span>−{fmt(totalPence)}</span></div>
+          {enough ? (
+            <div className="flex justify-between border-t border-gray-200 pt-1 font-semibold">
+              <span>Left after this sale</span><span>{fmt(balancePence - totalPence)}</span>
+            </div>
+          ) : (
+            <div className="flex justify-between border-t border-gray-200 pt-1 font-semibold text-red-600">
+              <span>Short by</span><span>{fmt(totalPence - balancePence)}</span>
+            </div>
+          )}
+        </div>
+        {!enough && <p className="mt-2 text-sm text-red-600">Not enough on the account — top it up first.</p>}
+        {error && <p className="mt-2 text-sm text-red-600 font-medium">{error}</p>}
+        <div className="mt-5 flex flex-col gap-2">
+          <button onClick={onPay} disabled={busy || !enough}
+            className="py-3 rounded-lg bg-green-600 text-white font-semibold hover:bg-green-700 disabled:opacity-50">
+            {busy ? 'Saving…' : `Pay ${fmt(totalPence)} from the account`}
+          </button>
+          <button onClick={onTopUp} disabled={busy}
+            className="py-3 rounded-lg bg-amber-600 text-white font-semibold hover:bg-amber-700 disabled:opacity-50">
+            Top Up
+          </button>
+          <button onClick={onCancel} disabled={busy}
+            className="py-2 rounded-lg border border-gray-300 bg-white font-medium text-gray-900 hover:bg-gray-50 disabled:opacity-50">
+            Cancel
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// Member Services: find a member (search or scan), then Top Up, Refund cash, Set PIN,
+// Assign new card — and, when they have a submitted renewal still to pay, Pay membership fee.
+function MemberServicesView({ people, readScan, member, proof, hasPin, staff, serverName, offline, busy, terminalEnabled, refund, onPick, onChangeMember, onTopUp, onSetPin, onAssignCard, onDone }: {
+  people: PersonRow[];
+  readScan: (value: string) => Promise<{ person?: BarAccount; proof?: MemberProof; message?: string }>;
+  member: PersonRow | null;
+  proof: MemberProof | null;
+  hasPin: boolean;
+  staff: string;
+  serverName: string;
+  offline: boolean;
+  busy: boolean;
+  terminalEnabled: boolean;
+  refund: { open: boolean; amount: string; onAmount: (v: string) => void; onStart: () => void; onSubmit: () => void; onCancel: () => void };
+  onPick: (person: BarAccount, proof: MemberProof | null, message?: string) => void;
+  onChangeMember: () => void;
+  onTopUp: () => void;
+  onSetPin: () => void;
+  onAssignCard: () => void;
+  onDone: () => void;
+}) {
+  // undefined = loading, null = nothing to pay
+  const [renewal, setRenewal] = useState<TillRenewalDue | null | undefined>(undefined);
+  const [renewalError, setRenewalError] = useState('');
+  const [paying, setPaying] = useState(false);
+  const [paid, setPaid] = useState<{ name: string; amount: number; method: 'card' | 'cash' } | null>(null);
+  const [reload, setReload] = useState(0);
+  const userName = member ? member.userName : '';
+
+  useEffect(() => {
+    setPaying(false); setPaid(null); setRenewalError('');
+    if (!userName) { setRenewal(undefined); return; }
+    if (offline) { setRenewal(null); return; }
+    setRenewal(undefined);
+    let cancelled = false;
+    fetch('/api/bar/membership-fees')
+      .then((r) => r.json())
+      .then((data) => {
+        if (cancelled) return;
+        if (data.renewals) {
+          const found = (data.renewals as TillRenewalDue[]).find((r) => r.userName.toLowerCase() === userName.toLowerCase());
+          setRenewal(found ?? null);
+        } else { setRenewal(null); setRenewalError(data.error || 'Could not check membership fees'); }
+      })
+      .catch(() => { if (!cancelled) { setRenewal(null); setRenewalError('Could not check membership fees'); } });
+    return () => { cancelled = true; };
+  }, [userName, offline]);
+  // Refreshing after a payment attempt (the amount may have changed)
+  useEffect(() => {
+    if (reload === 0 || !userName || offline) return;
+    fetch('/api/bar/membership-fees')
+      .then((r) => r.json())
+      .then((data) => {
+        if (data.renewals) {
+          const found = (data.renewals as TillRenewalDue[]).find((r) => r.userName.toLowerCase() === userName.toLowerCase());
+          setRenewal(found ?? null);
+        }
+      })
+      .catch(() => { /* keep what's shown */ });
+  }, [reload, userName, offline]);
+
+  const pounds = (n: number) => `£${n.toFixed(2)}`;
+
+  if (!member) {
+    return (
+      <div className="bg-white border border-gray-200 rounded-xl p-5 max-w-lg">
+        <p className="text-sm text-gray-700 mb-3">Find the member to top up, refund, set a PIN, give a new card, or take a membership fee.</p>
+        <MemberSearch people={people} readScan={readScan} onPick={onPick} />
+      </div>
+    );
+  }
+
+  if (paying && renewal) {
+    return (
+      <RenewalPayment
+        renewal={renewal}
+        staff={staff}
+        offline={offline}
+        terminalEnabled={terminalEnabled}
+        onRefresh={() => setReload((n) => n + 1)}
+        onCancel={() => setPaying(false)}
+        onPaid={(result) => { setPaid(result); setPaying(false); setRenewal(null); setReload((n) => n + 1); }}
+      />
+    );
+  }
+
+  const proven = !!proof && proof.userName === member.userName;
+  return (
+    <div className="bg-white border border-gray-200 rounded-xl p-5 max-w-lg">
+      <div className="flex items-start justify-between gap-3">
+        <div>
+          <div className="text-lg font-semibold text-gray-900">{member.fullName}</div>
+          <div className="text-sm text-gray-700">{member.hasAccount === false ? 'No account yet' : `Account balance ${fmt(member.balancePence)}`}</div>
+          {proven && (
+            <div className="text-xs text-green-700 mt-0.5">
+              ✓ {proof!.serverApproval ? `Approved by ${serverName}` : proof!.cardCode ? 'Card scanned' : 'PIN entered'}
+            </div>
+          )}
+        </div>
+        <button onClick={onChangeMember} className="shrink-0 text-sm text-blue-700 underline">Choose another member</button>
+      </div>
+
+      {paid && (
+        <div className="mt-4 p-4 bg-green-50 border border-green-200 text-green-900 rounded-lg">
+          <p className="font-semibold">Membership paid — {paid.name}</p>
+          <p className="text-sm mt-1">{pounds(paid.amount)} {paid.method === 'card' ? 'by card' : 'in cash'}. It shows as paid on their renewal straight away.</p>
+          {paid.method === 'cash' && <p className="text-sm mt-1">Put the cash in the till — it&apos;s included in the Dayend&apos;s expected cash.</p>}
+        </div>
+      )}
+
+      {renewal && (
+        <div className="mt-4 p-3 bg-amber-50 border border-amber-200 rounded-lg flex items-center justify-between gap-3">
+          <div className="text-sm text-gray-900">
+            <div className="font-semibold">Membership fee due</div>
+            <div>{pounds(renewal.outstanding)} to pay</div>
+          </div>
+          <button onClick={() => setPaying(true)} disabled={offline || busy}
+            className="shrink-0 px-4 py-2 rounded-lg bg-green-600 text-white font-semibold hover:bg-green-700 disabled:opacity-50">
+            Pay membership fee
+          </button>
+        </div>
+      )}
+      {renewalError && <p className="mt-3 text-sm text-red-600">{renewalError}</p>}
+
+      <div className="grid grid-cols-2 gap-3 mt-5">
+        <button onClick={onTopUp} disabled={busy}
+          className="py-3 rounded-lg bg-amber-600 text-white font-semibold hover:bg-amber-700 disabled:opacity-50">Top Up</button>
+        <button onClick={refund.onStart} disabled={offline || busy || refund.open}
+          title={offline ? 'Refunds need a live connection' : undefined}
+          className="py-3 rounded-lg border border-red-300 bg-white text-red-700 font-semibold hover:bg-red-50 disabled:opacity-50">Refund cash</button>
+        <button onClick={onSetPin} disabled={offline || busy}
+          title={offline ? 'Setting a PIN needs a live connection' : undefined}
+          className="py-3 rounded-lg border border-gray-300 bg-white text-gray-900 font-semibold hover:bg-gray-50 disabled:opacity-50">{hasPin ? 'Change PIN' : 'Set PIN'}</button>
+        <button onClick={onAssignCard} disabled={offline || busy}
+          title={offline ? 'Assigning a card needs a live connection' : undefined}
+          className="py-3 rounded-lg border border-gray-300 bg-white text-gray-900 font-semibold hover:bg-gray-50 disabled:opacity-50">Assign new card</button>
+      </div>
+
+      {refund.open && (
+        <div className="mt-4 flex items-center gap-2 flex-wrap">
+          <span className="text-sm text-gray-600">Refund £</span>
+          <input value={refund.amount} onChange={(e) => refund.onAmount(e.target.value)} inputMode="decimal" placeholder="0.00" autoFocus
+            className="border border-gray-300 rounded px-2 py-1.5 text-sm w-24" />
+          <button onClick={refund.onSubmit} disabled={busy} className="px-3 py-1.5 bg-red-600 text-white rounded text-sm font-medium disabled:opacity-50">
+            {busy ? 'Refunding…' : 'Refund cash'}
+          </button>
+          <button onClick={refund.onCancel} className="text-sm text-gray-500">Cancel</button>
+        </div>
+      )}
+
+      <button onClick={onDone} className="mt-5 w-full py-2 rounded-lg border border-gray-300 bg-white font-medium text-gray-900 hover:bg-gray-50">
+        Back to the till
+      </button>
+    </div>
+  );
+}
+
+// Take a member's outstanding renewal in full, by card or cash (renewals spec §8.1). Card
+// is taken on the Terminal (or its keypad) and confirmed here. Needs to be online — the
+// amount due is checked against the database when it's recorded.
+function RenewalPayment({ renewal, staff, offline, terminalEnabled, onRefresh, onCancel, onPaid }: {
+  renewal: TillRenewalDue;
+  staff: string;
+  offline: boolean;
+  terminalEnabled: boolean;
+  onRefresh: () => void;
+  onCancel: () => void;
+  onPaid: (result: { name: string; amount: number; method: 'card' | 'cash' }) => void;
+}) {
   // With a Terminal paired, card goes to the Terminal; manualCard = taken on its keypad
   // instead, confirmed with the tick box as before.
   const [manualCard, setManualCard] = useState(false);
   const [terminalCheckout, setTerminalCheckout] = useState<TerminalCheckout | null>(null);
   const [terminalNotice, setTerminalNotice] = useState('');
-  const [loadError, setLoadError] = useState('');
-  const [search, setSearch] = useState('');
-  const [selected, setSelected] = useState<TillRenewalDue | null>(null);
   const [method, setMethod] = useState<'card' | 'cash' | null>(null);
   const [confirmed, setConfirmed] = useState(false);
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState('');
-  const [paid, setPaid] = useState<{ name: string; amount: number; method: 'card' | 'cash' } | null>(null);
-
-  const load = useCallback(() => {
-    setLoadError('');
-    fetch('/api/bar/membership-fees')
-      .then((r) => r.json())
-      .then((data) => {
-        if (data.renewals) setDue(data.renewals);
-        else setLoadError(data.error || 'Could not load membership fees');
-      })
-      .catch(() => setLoadError('Could not load membership fees'));
-  }, []);
-  useEffect(() => { load(); }, [load]);
-
-  function choose(r: TillRenewalDue) {
-    setSelected(r); setMethod(null); setConfirmed(false); setSaveError(''); setManualCard(false);
-  }
 
   const useTerminal = method === 'card' && terminalEnabled && !manualCard;
+  const pounds = (n: number) => `£${n.toFixed(2)}`;
 
   async function sendToTerminal() {
-    if (!selected) return;
     setSaving(true); setSaveError(''); setTerminalNotice('');
     try {
       const res = await fetch('/api/bar/square', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ kind: 'membership', userName: selected.userName, expectedPence: Math.round(selected.outstanding * 100), staff }),
+        body: JSON.stringify({ kind: 'membership', userName: renewal.userName, expectedPence: Math.round(renewal.outstanding * 100), staff }),
       });
       const data = await res.json();
       if (res.status === 409 && data.checkout) {
@@ -2377,7 +2615,7 @@ function MembershipFeesView({ staff, offline, terminalEnabled, onDone }: { staff
       }
       if (!res.ok) {
         setSaveError(data.error || 'Could not send the payment to the Terminal');
-        load();
+        onRefresh();
         return;
       }
       setTerminalCheckout(data.checkout);
@@ -2393,22 +2631,20 @@ function MembershipFeesView({ staff, offline, terminalEnabled, onDone }: { staff
     if (terminalNotice) {
       // It was a different payment the Terminal was finishing — just refresh
       setTerminalNotice('');
-      load();
+      onRefresh();
       return;
     }
-    if (selected) setPaid({ name: selected.fullName, amount: c.amountPence / 100, method: 'card' });
-    setSelected(null);
-    load();
+    onPaid({ name: renewal.fullName, amount: c.amountPence / 100, method: 'card' });
   }
 
   async function record() {
-    if (!selected || !method || !confirmed) return;
+    if (!method || !confirmed) return;
     setSaving(true); setSaveError('');
     try {
       const res = await fetch('/api/bar/membership-fees', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          userName: selected.userName, method, amountPence: Math.round(selected.outstanding * 100),
+          userName: renewal.userName, method, amountPence: Math.round(renewal.outstanding * 100),
           staff, confirmed: true,
         }),
       });
@@ -2416,12 +2652,10 @@ function MembershipFeesView({ staff, offline, terminalEnabled, onDone }: { staff
       if (!res.ok) {
         setSaveError(data.error || 'Could not record the payment');
         // The amount may have changed (e.g. a bank transfer was matched) — refresh it
-        load();
+        onRefresh();
         return;
       }
-      setPaid({ name: selected.fullName, amount: selected.outstanding, method });
-      setSelected(null);
-      load();
+      onPaid({ name: renewal.fullName, amount: renewal.outstanding, method });
     } catch {
       setSaveError('Could not record the payment — check the connection and try again');
     } finally {
@@ -2429,129 +2663,72 @@ function MembershipFeesView({ staff, offline, terminalEnabled, onDone }: { staff
     }
   }
 
-  const pounds = (n: number) => `£${n.toFixed(2)}`;
-
-  if (paid) {
-    return (
-      <div className="bg-white border border-gray-200 rounded-xl p-5 max-w-lg">
-        <div className="p-4 bg-green-50 border border-green-200 text-green-900 rounded-lg">
-          <p className="font-semibold">Membership paid — {paid.name}</p>
-          <p className="text-sm mt-1">{pounds(paid.amount)} {paid.method === 'card' ? 'by card' : 'in cash'}. It shows as paid on their renewal straight away.</p>
-          {paid.method === 'cash' && <p className="text-sm mt-1">Put the cash in the till — it&apos;s included in the Dayend&apos;s expected cash.</p>}
-        </div>
-        <div className="mt-4 flex gap-3">
-          <button onClick={() => setPaid(null)} className="flex-1 py-3 rounded-lg border border-gray-300 bg-white font-medium hover:bg-gray-50">Another member</button>
-          <button onClick={onDone} className="flex-1 py-3 rounded-lg bg-blue-600 text-white font-semibold hover:bg-blue-700">Done</button>
-        </div>
-      </div>
-    );
-  }
-
-  if (selected) {
-    return (
-      <div className="bg-white border border-gray-200 rounded-xl p-5 max-w-lg">
-        <div className="text-lg font-semibold text-gray-900">{selected.fullName}</div>
-        <div className="mt-3 space-y-1 text-sm text-gray-700">
-          {selected.membershipFee > 0 && <div className="flex justify-between"><span>Membership</span><span>{pounds(selected.membershipFee)}</span></div>}
-          {selected.competitionsFee > 0 && <div className="flex justify-between"><span>Competitions</span><span>{pounds(selected.competitionsFee)}</span></div>}
-          {selected.club200Fee > 0 && <div className="flex justify-between"><span>200 Club</span><span>{pounds(selected.club200Fee)}</span></div>}
-          {selected.outstanding !== selected.totalFee && (
-            <div className="flex justify-between"><span>Already paid / adjusted</span><span>{pounds(selected.totalFee - selected.outstanding)}</span></div>
-          )}
-          <div className="flex justify-between font-bold text-lg text-gray-900 border-t pt-2 mt-2"><span>Amount due</span><span>{pounds(selected.outstanding)}</span></div>
-        </div>
-
-        <div className="grid grid-cols-2 gap-3 mt-5">
-          <button onClick={() => { setMethod('card'); setConfirmed(false); setManualCard(false); }}
-            className={`py-3 rounded-lg font-semibold border ${method === 'card' ? 'bg-blue-600 text-white border-blue-600' : 'bg-white text-gray-900 border-gray-300 hover:bg-gray-50'}`}>Card</button>
-          <button onClick={() => { setMethod('cash'); setConfirmed(false); }}
-            className={`py-3 rounded-lg font-semibold border ${method === 'cash' ? 'bg-blue-600 text-white border-blue-600' : 'bg-white text-gray-900 border-gray-300 hover:bg-gray-50'}`}>Cash</button>
-        </div>
-
-        {terminalCheckout && (
-          <BarTerminalPayment
-            key={terminalCheckout.id}
-            checkout={terminalCheckout}
-            notice={terminalNotice || undefined}
-            onPaid={terminalPaid}
-            onCancelled={() => { setTerminalCheckout(null); setTerminalNotice(''); }}
-            onManual={terminalNotice ? undefined : () => { setTerminalCheckout(null); setManualCard(true); setConfirmed(false); }}
-          />
-        )}
-
-        {useTerminal && (
-          <div className="mt-4 p-3 bg-blue-50 border border-blue-200 rounded-lg text-sm text-gray-900">
-            <p><strong>{pounds(selected.outstanding)}</strong> will be sent to the Square Terminal for the member to pay.</p>
-            <button type="button" onClick={() => { setManualCard(true); setConfirmed(false); }} className="mt-1 text-gray-700 underline">
-              Taken on the Terminal&apos;s keypad instead…
-            </button>
-          </div>
-        )}
-
-        {method && !useTerminal && (
-          <label className="flex items-start gap-3 mt-4 p-3 bg-amber-50 border border-amber-200 rounded-lg cursor-pointer">
-            <input type="checkbox" checked={confirmed} onChange={(e) => setConfirmed(e.target.checked)} className="mt-1 h-5 w-5" />
-            <span className="text-sm text-gray-900">
-              {method === 'card'
-                ? <>Payment of <strong>{pounds(selected.outstanding)}</strong> taken on the card machine</>
-                : <><strong>{pounds(selected.outstanding)}</strong> cash received and put in the till</>}
-            </span>
-          </label>
-        )}
-
-        {saveError && <div className="mt-3 p-3 bg-red-50 border border-red-200 text-red-700 rounded text-sm">{saveError}</div>}
-
-        <div className="mt-4 flex gap-3">
-          <button onClick={() => setSelected(null)} disabled={saving} className="flex-1 py-3 rounded-lg border border-gray-300 bg-white font-medium hover:bg-gray-50 disabled:opacity-50">Back</button>
-          {useTerminal ? (
-            <button onClick={sendToTerminal} disabled={saving || offline}
-              className="flex-1 py-3 rounded-lg bg-blue-600 text-white font-semibold hover:bg-blue-700 disabled:opacity-50">
-              {saving ? 'Sending…' : 'Send to Terminal'}
-            </button>
-          ) : (
-            <button onClick={record} disabled={saving || offline || !method || !confirmed}
-              className="flex-1 py-3 rounded-lg bg-green-600 text-white font-semibold hover:bg-green-700 disabled:opacity-50">
-              {saving ? 'Recording…' : 'Record payment'}
-            </button>
-          )}
-        </div>
-      </div>
-    );
-  }
-
-  // Member search — matches anywhere in the name or username
-  const term = search.trim().toLowerCase();
-  const matches: TillRenewalDue[] = [];
-  if (due) {
-    for (const r of due) {
-      if (term === '' || r.fullName.toLowerCase().includes(term) || r.userName.toLowerCase().includes(term)) {
-        matches.push(r);
-      }
-    }
-  }
-
   return (
     <div className="bg-white border border-gray-200 rounded-xl p-5 max-w-lg">
-      <p className="text-sm text-gray-700 mb-3">Members with a submitted renewal still to pay. Full amount only — part payments go through the Treasurer.</p>
-      <input
-        value={search}
-        onChange={(e) => setSearch(e.target.value)}
-        placeholder="Search by name"
-        className="w-full border border-gray-300 rounded-lg px-3 py-2.5 text-base mb-3"
-        autoFocus
-      />
-      {loadError && <div className="p-3 bg-red-50 border border-red-200 text-red-700 rounded text-sm">{loadError}</div>}
-      {!loadError && due === null && <p className="text-sm text-gray-700">Loading…</p>}
-      {due !== null && matches.length === 0 && (
-        <p className="text-sm text-gray-700">{due.length === 0 ? 'Nobody has a membership fee to pay.' : 'No match — their renewal may not be submitted yet, or is already paid.'}</p>
+      <div className="text-lg font-semibold text-gray-900">{renewal.fullName}</div>
+      <div className="mt-3 space-y-1 text-sm text-gray-700">
+        {renewal.membershipFee > 0 && <div className="flex justify-between"><span>Membership</span><span>{pounds(renewal.membershipFee)}</span></div>}
+        {renewal.competitionsFee > 0 && <div className="flex justify-between"><span>Competitions</span><span>{pounds(renewal.competitionsFee)}</span></div>}
+        {renewal.club200Fee > 0 && <div className="flex justify-between"><span>200 Club</span><span>{pounds(renewal.club200Fee)}</span></div>}
+        {renewal.outstanding !== renewal.totalFee && (
+          <div className="flex justify-between"><span>Already paid / adjusted</span><span>{pounds(renewal.totalFee - renewal.outstanding)}</span></div>
+        )}
+        <div className="flex justify-between font-bold text-lg text-gray-900 border-t pt-2 mt-2"><span>Amount due</span><span>{pounds(renewal.outstanding)}</span></div>
+      </div>
+
+      <div className="grid grid-cols-2 gap-3 mt-5">
+        <button onClick={() => { setMethod('card'); setConfirmed(false); setManualCard(false); }}
+          className={`py-3 rounded-lg font-semibold border ${method === 'card' ? 'bg-blue-600 text-white border-blue-600' : 'bg-white text-gray-900 border-gray-300 hover:bg-gray-50'}`}>Card</button>
+        <button onClick={() => { setMethod('cash'); setConfirmed(false); }}
+          className={`py-3 rounded-lg font-semibold border ${method === 'cash' ? 'bg-blue-600 text-white border-blue-600' : 'bg-white text-gray-900 border-gray-300 hover:bg-gray-50'}`}>Cash</button>
+      </div>
+
+      {terminalCheckout && (
+        <BarTerminalPayment
+          key={terminalCheckout.id}
+          checkout={terminalCheckout}
+          notice={terminalNotice || undefined}
+          onPaid={terminalPaid}
+          onCancelled={() => { setTerminalCheckout(null); setTerminalNotice(''); }}
+          onManual={terminalNotice ? undefined : () => { setTerminalCheckout(null); setManualCard(true); setConfirmed(false); }}
+        />
       )}
-      <div className="divide-y divide-gray-100 max-h-[60vh] overflow-y-auto">
-        {matches.map((r) => (
-          <button key={r.userName} onClick={() => choose(r)} className="w-full flex justify-between items-center py-3 px-1 text-left hover:bg-gray-50">
-            <span className="text-gray-900">{r.fullName}</span>
-            <span className="font-semibold text-gray-900">{pounds(r.outstanding)}</span>
+
+      {useTerminal && (
+        <div className="mt-4 p-3 bg-blue-50 border border-blue-200 rounded-lg text-sm text-gray-900">
+          <p><strong>{pounds(renewal.outstanding)}</strong> will be sent to the Square Terminal for the member to pay.</p>
+          <button type="button" onClick={() => { setManualCard(true); setConfirmed(false); }} className="mt-1 text-gray-700 underline">
+            Taken on the Terminal&apos;s keypad instead…
           </button>
-        ))}
+        </div>
+      )}
+
+      {method && !useTerminal && (
+        <label className="flex items-start gap-3 mt-4 p-3 bg-amber-50 border border-amber-200 rounded-lg cursor-pointer">
+          <input type="checkbox" checked={confirmed} onChange={(e) => setConfirmed(e.target.checked)} className="mt-1 h-5 w-5" />
+          <span className="text-sm text-gray-900">
+            {method === 'card'
+              ? <>Payment of <strong>{pounds(renewal.outstanding)}</strong> taken on the card machine</>
+              : <><strong>{pounds(renewal.outstanding)}</strong> cash received and put in the till</>}
+          </span>
+        </label>
+      )}
+
+      {saveError && <div className="mt-3 p-3 bg-red-50 border border-red-200 text-red-700 rounded text-sm">{saveError}</div>}
+
+      <div className="mt-4 flex gap-3">
+        <button onClick={onCancel} disabled={saving} className="flex-1 py-3 rounded-lg border border-gray-300 bg-white font-medium hover:bg-gray-50 disabled:opacity-50">Back</button>
+        {useTerminal ? (
+          <button onClick={sendToTerminal} disabled={saving || offline}
+            className="flex-1 py-3 rounded-lg bg-blue-600 text-white font-semibold hover:bg-blue-700 disabled:opacity-50">
+            {saving ? 'Sending…' : 'Send to Terminal'}
+          </button>
+        ) : (
+          <button onClick={record} disabled={saving || offline || !method || !confirmed}
+            className="flex-1 py-3 rounded-lg bg-green-600 text-white font-semibold hover:bg-green-700 disabled:opacity-50">
+            {saving ? 'Recording…' : 'Record payment'}
+          </button>
+        )}
       </div>
     </div>
   );
