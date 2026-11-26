@@ -44,7 +44,7 @@
 
 'use client';
 
-import { useEffect, useState, useCallback, useRef } from 'react';
+import { useEffect, useState, useCallback, useRef, type CSSProperties } from 'react';
 import { useSession, signIn, signOut } from 'next-auth/react';
 import QrScanModal from '@/components/QrScanModal';
 import { canUseBarTill } from '@/lib/role-utils';
@@ -79,11 +79,81 @@ const CATEGORY_COLOR_KEYS = Object.keys(CATEGORY_COLOR_PALETTE);
 function categoryColorClasses(colorKey: string): { active: string; inactive: string; tile: string } {
   return CATEGORY_COLOR_PALETTE[colorKey] ?? CATEGORY_COLOR_PALETTE[CATEGORY_COLOR_KEYS[0]];
 }
-/** A product's tile border colour, looked up via its category's colorKey. */
-function categoryColorFor(categoryKey: string, categories: BarCategoryRow[]): string {
-  const found = categories.find((c) => c.key === categoryKey);
-  if (!found) return '';
-  return categoryColorClasses(found.colorKey).tile;
+// ── Till colour themes ─────────────────────────────────────────────────────────────
+// A per-device choice (like the camera), kept in localStorage. Each category still picks its
+// colour by colorKey; a theme decides how that colour is used on the tabs and tiles. These are
+// inline styles — a theme chosen at run time can't use Tailwind classes (see the note above).
+const TILL_THEME_KEY = 'bar_till_theme';
+type TillTheme = 'standard' | 'stripe' | 'colour' | 'dark1' | 'dark2' | 'dark3' | 'dark4' | 'dark5';
+const TILL_THEMES: { id: TillTheme; label: string }[] = [
+  { id: 'standard', label: 'Standard' },
+  { id: 'stripe', label: 'Bold stripe' },
+  { id: 'colour', label: 'Colour tiles' },
+  { id: 'dark1', label: 'Dark Bar 1' },
+  { id: 'dark2', label: 'Dark Bar 2' },
+  { id: 'dark3', label: 'Dark Bar 3' },
+  { id: 'dark4', label: 'Dark Bar 4' },
+  { id: 'dark5', label: 'Dark Bar 5' },
+];
+// The Dark Bar themes paint the whole till screen, not just the tiles: the page, the header
+// buttons and the basket panel (see the till-dark-* rules where the till renders).
+type DarkSpec = { pageBg: string; panel: string; border: string; text: string; sub: string; chip: string; green: string };
+const DARK_NEAR_BLACK = '#0b0f14';
+const DARK_SPECS: Record<string, DarkSpec> = {
+  dark1: { pageBg: DARK_NEAR_BLACK, panel: '#141b24', border: '#263241', text: '#f1f5f9', sub: '#94a3b8', chip: '#263241', green: '#4ade80' },
+  dark2: { pageBg: DARK_NEAR_BLACK, panel: '#f6efdc', border: '#e0d4b8', text: '#2b2418', sub: '#6b5f45', chip: '#e8dec3', green: '#15803d' },
+  dark3: { pageBg: '#000000', panel: '#101216', border: '#2a2d33', text: '#f1f5f9', sub: '#9ca3af', chip: '#2a2d33', green: '#4ade80' },
+  dark4: { pageBg: '#000000', panel: '#f6efdc', border: '#e0d4b8', text: '#2b2418', sub: '#6b5f45', chip: '#e8dec3', green: '#15803d' },
+  dark5: { pageBg: '#000000', panel: '#ffffff', border: '#e5e7eb', text: '#111827', sub: '#6b7280', chip: '#f3f4f6', green: '#15803d' },
+};
+type Shades = { s50: string; s100: string; s300: string; s400: string; s500: string; s700: string; s800: string };
+const CATEGORY_SHADES: Record<string, Shades> = {
+  amber:   { s50: '#fffbeb', s100: '#fef3c7', s300: '#fcd34d', s400: '#fbbf24', s500: '#f59e0b', s700: '#b45309', s800: '#92400e' },
+  rose:    { s50: '#fff1f2', s100: '#ffe4e6', s300: '#fda4af', s400: '#fb7185', s500: '#f43f5e', s700: '#be123c', s800: '#9f1239' },
+  purple:  { s50: '#faf5ff', s100: '#f3e8ff', s300: '#d8b4fe', s400: '#c084fc', s500: '#a855f7', s700: '#7e22ce', s800: '#6b21a8' },
+  teal:    { s50: '#f0fdfa', s100: '#ccfbf1', s300: '#5eead4', s400: '#2dd4bf', s500: '#14b8a6', s700: '#0f766e', s800: '#115e59' },
+  sky:     { s50: '#f0f9ff', s100: '#e0f2fe', s300: '#7dd3fc', s400: '#38bdf8', s500: '#0ea5e9', s700: '#0369a1', s800: '#075985' },
+  orange:  { s50: '#fff7ed', s100: '#ffedd5', s300: '#fdba74', s400: '#fb923c', s500: '#f97316', s700: '#c2410c', s800: '#9a3412' },
+  emerald: { s50: '#ecfdf5', s100: '#d1fae5', s300: '#6ee7b7', s400: '#34d399', s500: '#10b981', s700: '#047857', s800: '#065f46' },
+  indigo:  { s50: '#eef2ff', s100: '#e0e7ff', s300: '#a5b4fc', s400: '#818cf8', s500: '#6366f1', s700: '#4338ca', s800: '#3730a3' },
+  pink:    { s50: '#fdf2f8', s100: '#fce7f3', s300: '#f9a8d4', s400: '#f472b6', s500: '#ec4899', s700: '#be185d', s800: '#9d174d' },
+  lime:    { s50: '#f7fee7', s100: '#ecfccb', s300: '#bef264', s400: '#a3e635', s500: '#84cc16', s700: '#4d7c0f', s800: '#3f6212' },
+};
+function themeStyle(theme: TillTheme, colorKey: string): {
+  pageBg: string; labelColour: string; tab: (active: boolean) => CSSProperties; tile: CSSProperties; dark?: DarkSpec;
+} {
+  const c = CATEGORY_SHADES[colorKey] ?? CATEGORY_SHADES[CATEGORY_COLOR_KEYS[0]];
+  const darkSpec = DARK_SPECS[theme];
+  if (darkSpec) {
+    return {
+      pageBg: 'transparent', labelColour: '#cbd5e1', dark: darkSpec,
+      tab: (a) => a ? { background: c.s400, color: '#1c1917', border: `2px solid ${c.s400}` }
+                    : { background: '#1e293b', color: c.s300, border: '2px solid #334155' },
+      tile: { background: c.s400, color: '#1c1917', border: `2px solid ${c.s300}` },
+    };
+  }
+  switch (theme) {
+    case 'stripe':
+      return {
+        pageBg: '#e2e8f0', labelColour: '#475569',
+        tab: (a) => a ? { background: c.s700, color: '#fff', border: `2px solid ${c.s700}` }
+                      : { background: '#fff', color: c.s800, border: `2px solid ${c.s400}` },
+        tile: { background: '#fff', color: '#0f172a', border: '1px solid #cbd5e1', borderLeft: `10px solid ${c.s700}` },
+      };
+    case 'colour':
+      return {
+        pageBg: '#f8fafc', labelColour: '#475569',
+        tab: (a) => ({ background: c.s700, color: '#fff', border: `2px solid ${c.s700}`, ...(a ? { outline: '3px solid #0f172a', outlineOffset: 2 } : {}) }),
+        tile: { background: c.s100, color: c.s800, border: `2px solid ${c.s500}` },
+      };
+    default:
+      return {
+        pageBg: 'transparent', labelColour: '#4b5563',
+        tab: (a) => a ? { background: c.s500, color: '#fff', border: `2px solid ${c.s500}` }
+                      : { background: c.s50, color: c.s800, border: `2px solid ${c.s50}` },
+        tile: { background: '#fff', color: '#111827', border: '1px solid #e5e7eb', borderLeft: `4px solid ${c.s400}` },
+      };
+  }
 }
 
 const fmt = (pence: number) => `£${(pence / 100).toFixed(2)}`;
@@ -228,6 +298,9 @@ export default function BarTillPage() {
   // `staff:<userName>`. The basket on screen belongs to whoever's serving.
   const [heldOrders, setHeldOrders] = useState<Map<string, BasketLine[]>>(new Map());
   const [activeCat, setActiveCat] = useState<string>('beer');
+  // Colour theme for the till's tabs and tiles (per device), and the tile that was just tapped
+  const [tillTheme, setTillTheme] = useState<TillTheme>('standard');
+  const [pop, setPop] = useState<{ id: string; n: number } | null>(null);
   const [report, setReport] = useState<BarReport | null>(null);
   const [dayEndSubmitting, setDayEndSubmitting] = useState(false);
   const [dayEndSuccess, setDayEndSuccess] = useState<BarDayEnd | null>(null);
@@ -586,6 +659,28 @@ export default function BarTillPage() {
   // when online, or only what's been topped up this offline session when not (see
   // offlineWalletDeltas above; never the stale cached balance while offline).
   const availableBalancePence = member ? (offline ? (offlineWalletDeltas[member.userName] ?? 0) : member.balancePence) : 0;
+  useEffect(() => {
+    try {
+      let saved = localStorage.getItem(TILL_THEME_KEY);
+      if (saved === 'dark') saved = 'dark1';   // the single dark theme before there were five
+      if (saved && TILL_THEMES.some((t) => t.id === saved)) setTillTheme(saved as TillTheme);
+    } catch { /* no storage — stay on Standard */ }
+  }, []);
+  function chooseTheme(t: TillTheme) {
+    setTillTheme(t);
+    try { localStorage.setItem(TILL_THEME_KEY, t); } catch { /* ignore */ }
+  }
+  // A tap on a product pops its tile for a moment (the name alternates so a quick second tap
+  // on the same tile restarts the animation).
+  function tapProduct(p: BarProduct) {
+    setPop((prev) => ({ id: p.id, n: (prev?.n ?? 0) + 1 }));
+    addToBasket(p);
+  }
+  // Tabs on the till: only categories with something to sell here. Variable-amount products
+  // (Till Adjustments, Non Till Cash, …) belong to Cash Movement, so a category holding only
+  // those would be an empty tab.
+  const sellableCategories = categories.filter((c) => c.active && products.some((p) => p.active && !p.variablePrice && p.category === c.key));
+  const shownCat = sellableCategories.some((c) => c.key === activeCat) ? activeCat : (sellableCategories[0]?.key ?? '');
   function addToBasket(p: BarProduct) {
     setBasket((prev) => {
       const found = prev.find((l) => l.product.id === p.id);
@@ -1118,9 +1213,33 @@ export default function BarTillPage() {
     );
   }
 
+  // Colours for the till screen. The Dark Bar themes (tillStyle.dark) repaint the whole page,
+  // header and basket — but only on the till itself; every other screen stays light.
+  const tillStyle = themeStyle(tillTheme, sellableCategories.find((c) => c.key === shownCat)?.colorKey ?? '');
+  const dk = view === 'sale' ? tillStyle.dark : undefined;
+  const dkVars = dk ? ({
+    background: dk.pageBg,
+    '--dk-text': dk.text, '--dk-sub': dk.sub, '--dk-panel': dk.panel, '--dk-border': dk.border, '--dk-chip': dk.chip, '--dk-green': dk.green,
+  } as CSSProperties) : undefined;
+
   return (
     <BarHelpContext.Provider value={(topic) => setHelp({ topic: topic })}>
-    <div className="min-h-screen bg-gray-50">
+    <div className="min-h-screen bg-gray-50" style={dkVars}>
+      <style>{`
+.till-dark-chrome h1 { color: #f1f5f9 !important; }
+.till-dark-chrome button.bg-white, .till-dark-chrome span.bg-gray-50 { background: #161b22 !important; border-color: #30363d !important; color: #e5e7eb !important; }
+.till-dark-chrome button.bg-blue-50 { background: #172554 !important; border-color: #1e3a8a !important; color: #bfdbfe !important; }
+.till-dark-chrome .text-gray-900 { color: #e5e7eb !important; }
+.till-dark-chrome button.text-red-600 { color: #f87171 !important; }
+.till-dark-chrome .text-blue-700 { color: #93c5fd !important; }
+.till-dark-chrome .text-blue-900 { color: #bfdbfe !important; }
+.till-dark-basket { background: var(--dk-panel) !important; border-color: var(--dk-border) !important; color: var(--dk-text) !important; }
+.till-dark-basket .text-gray-700 { color: var(--dk-text) !important; }
+.till-dark-basket .text-gray-600, .till-dark-basket .text-gray-400 { color: var(--dk-sub) !important; }
+.till-dark-basket .text-green-700 { color: var(--dk-green) !important; }
+.till-dark-basket .border-t { border-color: var(--dk-border) !important; }
+.till-dark-basket .bg-gray-100 { background: var(--dk-chip) !important; color: var(--dk-text) !important; }
+`}</style>
       <div className="container mx-auto px-4 sm:px-6 lg:px-8 py-5 max-w-7xl">
 
         {help && <BarHelpPanel topic={help.topic} onClose={() => setHelp(null)} />}
@@ -1328,7 +1447,7 @@ export default function BarTillPage() {
 
         {/* Header: screen title + nav. Back's destination depends on how the screen
             was reached (see handleBack); Sales/Report/Products only launch from Home. */}
-        <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
+        <div className={`flex flex-wrap items-center justify-between gap-2 mb-4${dk ? ' till-dark-chrome' : ''}`}>
           <h1 className="text-lg font-bold text-gray-900">{SCREEN_TITLES[view]}</h1>
           <div className="flex flex-wrap items-center gap-2">
             <button onClick={() => setHelp({ topic: SCREEN_HELP[view] })}
@@ -1350,11 +1469,11 @@ export default function BarTillPage() {
             )}
             {view === 'sale' && (
               <>
-                <button onClick={loadSales} className="px-3 py-2 text-sm border border-gray-300 rounded-md bg-white hover:bg-gray-50">Sales</button>
-                <button onClick={openEndOfDay} className="px-3 py-2 text-sm border border-gray-300 rounded-md bg-white hover:bg-gray-50">Dayend</button>
-                <button onClick={() => setView('products')} className="px-3 py-2 text-sm border border-gray-300 rounded-md bg-white hover:bg-gray-50">Products</button>
-                <button onClick={openCashMovement} className="px-3 py-2 text-sm border border-gray-300 rounded-md bg-white hover:bg-gray-50">Cash Movement</button>
-                <button onClick={openMembershipFees} disabled={offline} className="px-3 py-2 text-sm border border-gray-300 rounded-md bg-white hover:bg-gray-50 disabled:opacity-50">Member Services</button>
+                <button onClick={loadSales} disabled={busy} className="px-3 py-2 text-sm border border-gray-300 rounded-md bg-white hover:bg-gray-50 disabled:opacity-50">Sales</button>
+                <button onClick={openEndOfDay} disabled={busy} className="px-3 py-2 text-sm border border-gray-300 rounded-md bg-white hover:bg-gray-50 disabled:opacity-50">Dayend</button>
+                <button onClick={() => setView('products')} disabled={busy} className="px-3 py-2 text-sm border border-gray-300 rounded-md bg-white hover:bg-gray-50 disabled:opacity-50">Products</button>
+                <button onClick={openCashMovement} disabled={busy} className="px-3 py-2 text-sm border border-gray-300 rounded-md bg-white hover:bg-gray-50 disabled:opacity-50">Cash Movement</button>
+                <button onClick={openMembershipFees} disabled={offline || busy} className="px-3 py-2 text-sm border border-gray-300 rounded-md bg-white hover:bg-gray-50 disabled:opacity-50">Member Services</button>
                 {isBarTillLogin && (
                   // Sits where Back is on every other screen, so a double tap would sign the
                   // till out — and that also clears who's serving for the session.
@@ -1422,28 +1541,40 @@ export default function BarTillPage() {
         )}
 
         {/* ── SALE: the till — product grid + basket; no member is known until Member account ── */}
-        {view === 'sale' && (
+        {view === 'sale' && (() => {
+          const ts = tillStyle;
+          return (
+          <div className="rounded-xl" style={{ background: ts.pageBg, padding: tillTheme === 'standard' ? 0 : 12 }}>
+          <style>{`@keyframes till-pop-0 { 0% { transform: scale(1); } 35% { transform: scale(1.08); box-shadow: 0 0 0 4px rgba(15,23,42,0.18); } 100% { transform: scale(1); } }
+@keyframes till-pop-1 { 0% { transform: scale(1); } 35% { transform: scale(1.08); box-shadow: 0 0 0 4px rgba(15,23,42,0.18); } 100% { transform: scale(1); } }`}</style>
           <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
             <div className="md:col-span-2">
-              <div className="flex flex-wrap gap-2 mb-3">
-                {categories.filter((c) => c.active).map((c) => (
+              <div className="flex flex-wrap items-center gap-2 mb-3">
+                {sellableCategories.map((c) => (
                   <button key={c.key} onClick={() => setActiveCat(c.key)}
-                    className={`px-3 py-1.5 rounded-full text-sm font-medium transition-colors ${
-                      activeCat === c.key ? categoryColorClasses(c.colorKey).active : categoryColorClasses(c.colorKey).inactive
-                    }`}>{c.label}</button>
+                    style={themeStyle(tillTheme, c.colorKey).tab(shownCat === c.key)}
+                    className={`px-4 py-2 rounded-full text-sm ${shownCat === c.key ? 'font-bold' : 'font-medium'}`}>{c.label}</button>
                 ))}
+                <label className="ml-auto flex items-center gap-1 text-xs" style={{ color: ts.labelColour }}>
+                  Theme
+                  <select value={tillTheme} onChange={(e) => chooseTheme(e.target.value as TillTheme)}
+                    className="border border-gray-300 rounded px-1.5 py-1 text-xs bg-white text-gray-900">
+                    {TILL_THEMES.map((t) => <option key={t.id} value={t.id}>{t.label}</option>)}
+                  </select>
+                </label>
               </div>
               <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-2">
-                {products.filter((p) => p.active && !p.variablePrice && p.category === activeCat).map((p) => (
-                  <button key={p.id} onClick={() => addToBasket(p)}
-                    className={`p-3 rounded-lg border border-gray-200 ${categoryColorFor(p.category, categories)} bg-white text-left hover:border-blue-400 hover:shadow-sm transition-colors`}>
-                    <div className="font-medium text-gray-900 text-sm leading-tight">{p.name}</div>
-                    <div className="text-gray-600 text-sm">{fmt(unitGrossPrice(p))}</div>
+                {products.filter((p) => p.active && !p.variablePrice && p.category === shownCat).map((p) => (
+                  <button key={p.id} onClick={() => tapProduct(p)} disabled={busy}
+                    style={{ ...ts.tile, animation: pop && pop.id === p.id ? `till-pop-${pop.n % 2} 0.25s ease-out` : undefined }}
+                    className="p-3 min-h-[72px] rounded-lg text-left transition-transform active:scale-95 disabled:opacity-60">
+                    <div className="font-semibold text-base leading-tight">{p.name}</div>
+                    <div className="text-sm mt-0.5" style={{ opacity: 0.85 }}>{fmt(unitGrossPrice(p))}</div>
                   </button>
                 ))}
               </div>
             </div>
-            <div className="bg-white border border-gray-200 rounded-xl p-4 h-fit">
+            <div className={`bg-white border border-gray-200 rounded-xl p-4 h-fit${dk ? ' till-dark-basket' : ''}`}>
               <div className="text-sm font-semibold text-gray-700 mb-2">Sale</div>
               {basket.length === 0 ? <p className="text-gray-400 text-sm py-4">Tap items to add.</p> : (
                 <div className="space-y-2">
@@ -1451,9 +1582,9 @@ export default function BarTillPage() {
                     <div key={l.product.id} className="flex items-center justify-between text-sm">
                       <span className="flex-1 truncate">{l.product.name}</span>
                       <div className="flex items-center gap-2">
-                        <button onClick={() => changeQty(l.product.id, -1)} className="w-6 h-6 rounded bg-gray-100">−</button>
+                        <button onClick={() => changeQty(l.product.id, -1)} disabled={busy} className="w-6 h-6 rounded bg-gray-100 disabled:opacity-50">−</button>
                         <span className="w-5 text-center">{l.qty}</span>
-                        <button onClick={() => changeQty(l.product.id, 1)} className="w-6 h-6 rounded bg-gray-100">+</button>
+                        <button onClick={() => changeQty(l.product.id, 1)} disabled={busy} className="w-6 h-6 rounded bg-gray-100 disabled:opacity-50">+</button>
                         <span className="w-14 text-right">{fmt(unitGrossPrice(l.product) * l.qty)}</span>
                       </div>
                     </div>
@@ -1497,7 +1628,9 @@ export default function BarTillPage() {
               </div>
             </div>
           </div>
-        )}
+          </div>
+          );
+        })()}
 
         {/* ── CASH MOVEMENT: cash in/out of the till for a non-sale reason ────── */}
         {view === 'cashmovement' && (
