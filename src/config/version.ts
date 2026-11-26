@@ -3,8 +3,8 @@
 // Update this file before deploying using: npm run update-version
 
 export const version = {
-  number: '2.11.4',
-  buildDate: '2026-11-20', // This gets auto-updated by the update-version script
+  number: '2.11.5',
+  buildDate: '2026-11-26', // This gets auto-updated by the update-version script
 } as const;
 
 // Set on Vercel preview builds only (next.config.ts) — the package.json previewVersion.
