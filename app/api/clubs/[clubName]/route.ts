@@ -5,7 +5,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { getServerSession } from 'next-auth';
 import { authOptions } from '@/lib/auth';
 import { getClubWithContacts, updateClub, deleteClub, UpdateClubRequest, ClubContact } from '@/lib/clubs-supabase';
-import { isMember } from '@/lib/role-utils';
+import { isCommitteeMember } from '@/lib/role-utils';
 import { sendClubChangeNotification } from '@/lib/email/club-change-notifier';
 import { getFixtures } from '@/lib/fixtures-supabase';
 import { getUserByUsername } from '@/lib/members-supabase';
@@ -72,9 +72,9 @@ export async function GET(request: NextRequest, { params }: RouteParams) {
       }
     }
 
-    const role = session?.user?.role || 'Member';
-    const canEdit = !!session && !isMember(role);
-    const canDelete = !!session && !isMember(role);
+    const role = session?.user?.role || '';
+    const canEdit = !!session && isCommitteeMember(role);
+    const canDelete = !!session && isCommitteeMember(role);
 
     return NextResponse.json({
       ...result,
@@ -108,7 +108,7 @@ export async function PUT(request: NextRequest, { params }: RouteParams) {
     const decodedClubName = decodeURIComponent(clubName);
     const role = session.user.role ?? '';
 
-    if (isMember(role)) {
+    if (!isCommitteeMember(role)) {
       return NextResponse.json({ error: 'Only committee members can update clubs' }, { status: 403 });
     }
 
@@ -165,7 +165,7 @@ export async function DELETE(request: NextRequest, { params }: RouteParams) {
     }
 
     const role = session.user.role ?? '';
-    if (isMember(role)) {
+    if (!isCommitteeMember(role)) {
       return NextResponse.json({ error: 'Only committee members can delete clubs' }, { status: 403 });
     }
 

@@ -35,7 +35,7 @@ export default function CompetitionsAdminPage() {
 
   const sessionLoading = !session && loading;
   const role = session?.user?.role ?? '';
-  const isCommittee = role !== 'Member' && role !== '';
+  const isCommittee = hasRole(role, 'Captain', 'Admin');
   const isAdmin = hasRole(role, 'Admin');
 
   const [exportComp, setExportComp] = useState<Competition | null>(null);

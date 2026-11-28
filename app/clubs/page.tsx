@@ -12,6 +12,7 @@ import { useNavbarConfig } from '@/lib/navbar-config';
 import { getButtonClasses } from '@/config/theme-helpers';
 import { Club } from '@/lib/clubs-supabase';
 import { restoreDraft } from '@/lib/form-draft-utils';
+import { isCommitteeMember } from '@/lib/role-utils';
 
 export default function ClubsPage() {
   const { data: session, status } = useSession();
@@ -23,9 +24,8 @@ export default function ClubsPage() {
   const [searchTerm, setSearchTerm] = useState('');
 
   // Check if user can create/edit clubs
-  const userRole = session?.user?.role || 'Member';
-  const canEdit = userRole !== 'Member' && userRole !== 'Kiosk'
-    && !userRole.split(',').some(r => r.trim() === 'RowlandOrganiser' || r.trim() === 'RowlandPlayer');
+  const userRole = session?.user?.role || '';
+  const canEdit = isCommitteeMember(userRole);
 
   // Check for draft and redirect to club being edited
   useEffect(() => {

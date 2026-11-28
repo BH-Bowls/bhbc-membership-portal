@@ -13,7 +13,7 @@ import {
   updateCompetition,
 } from '@/lib/competitions-supabase';
 import type { Competition } from '@/types/competitions';
-import { isMember } from '@/lib/role-utils';
+import { isCommitteeMember } from '@/lib/role-utils';
 
 export async function GET(
   request: NextRequest,
@@ -52,7 +52,7 @@ export async function PATCH(
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
     }
 
-    if (isMember(session.user.role)) {
+    if (!isCommitteeMember(session.user.role)) {
       return NextResponse.json({ error: 'Committee access required' }, { status: 403 });
     }
 

@@ -6,12 +6,12 @@ import { NextRequest, NextResponse } from 'next/server';
 import { getServerSession } from 'next-auth';
 import { authOptions } from '@/lib/auth';
 import { createClub, CreateClubRequest } from '@/lib/clubs-supabase';
-import { isMember } from '@/lib/role-utils';
+import { isCommitteeMember } from '@/lib/role-utils';
 
 /**
  * POST /api/clubs/create
  * Create a new club
- * Authorization: Non-members only (role !== "Member")
+ * Authorization: Committee members only
  */
 export async function POST(request: NextRequest) {
   try {
@@ -21,8 +21,8 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
     }
 
-    // Check if user is non-member (role !== "Member")
-    if (isMember(session.user.role)) {
+    // Check if user is a committee member
+    if (!isCommitteeMember(session.user.role)) {
       return NextResponse.json(
         { error: 'Only committee members can create clubs' },
         { status: 403 }

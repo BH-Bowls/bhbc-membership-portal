@@ -14,6 +14,7 @@ import { getButtonClasses } from '@/config/theme-helpers';
 import { Club, ClubContact, UpdateClubRequest, UpdateContactRequest } from '@/lib/clubs-supabase';
 import { ConfirmDialog } from '@/components/ConfirmDialog';
 import { saveDraft, restoreDraft, clearDraft } from '@/lib/form-draft-utils';
+import { isCommitteeMember } from '@/lib/role-utils';
 
 interface PageProps {
   params: Promise<{ clubName: string }>;
@@ -63,13 +64,10 @@ export default function ClubDetailPage({ params }: PageProps) {
   const [fixtures, setFixtures] = useState<ClubFixture[]>([]);
   const [fixturesLoading, setFixturesLoading] = useState(false);
 
-  // Kiosk / Rowland users cannot edit, even if API says they can
-  const userRole = session?.user?.role || 'Member';
-  const isKiosk = userRole === 'Kiosk';
-  const userRoles = userRole.split(',').map(r => r.trim());
-  const canEdit = canEditFromApi && !isKiosk
-    && !userRoles.some(r => r === 'RowlandOrganiser' || r === 'RowlandPlayer');
-  const canDelete = canDeleteFromApi && !isKiosk;
+  // Only committee members can edit or delete clubs
+  const userRole = session?.user?.role || '';
+  const canEdit = canEditFromApi && isCommitteeMember(userRole);
+  const canDelete = canDeleteFromApi && isCommitteeMember(userRole);
 
   // Edit states
   const [isEditingClub, setIsEditingClub] = useState(false);

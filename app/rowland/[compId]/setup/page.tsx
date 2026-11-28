@@ -9,6 +9,7 @@ import { useRouter } from 'next/navigation';
 import type { RowlandComp, RowlandMatch, RowlandMatchStatus, RowlandTeamRef } from '@/types/rowland';
 import { ROWLAND_COMP_NAMES, ROWLAND_ROUND_LABELS } from '@/types/rowland';
 import { getInputClasses } from '@/config/theme-helpers';
+import { hasRole, isCommitteeMember } from '@/lib/role-utils';
 
 interface Club { clubName: string; }
 
@@ -213,7 +214,7 @@ export default function RowlandSetupPage({ params }: { params: Promise<{ compId:
   });
 
   const role        = session?.user?.role ?? '';
-  const isCommittee = role !== 'Member' && role !== '';
+  const isCommittee = isCommitteeMember(role) || hasRole(role, 'RowlandOrganiser');
 
   useEffect(() => {
     if (session && !isCommittee) router.replace('/rowland');

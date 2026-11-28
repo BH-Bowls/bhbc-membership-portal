@@ -8,6 +8,7 @@ import { useSession } from 'next-auth/react';
 import { useRouter } from 'next/navigation';
 import Link from 'next/link';
 import { usePhoneBackNavigation } from '@/hooks/usePhoneBackNavigation';
+import { hasRole } from '@/lib/role-utils';
 
 export default function NewInviteGamePage() {
   const { data: session } = useSession();
@@ -21,8 +22,8 @@ export default function NewInviteGamePage() {
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const role = session?.user?.role || 'Member';
-  const isCommittee = role !== 'Member' && role !== '';
+  const role = session?.user?.role ?? '';
+  const isCommittee = hasRole(role, 'GMC', 'Admin');
 
   // Redirect non-committee members
   if (session && !isCommittee) {

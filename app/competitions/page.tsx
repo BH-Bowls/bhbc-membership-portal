@@ -11,6 +11,7 @@ import { useRouter, useSearchParams } from 'next/navigation';
 import { useNavbarConfig } from '@/lib/navbar-config';
 import { RichText } from '@/components/RichText';
 import { YearSelect, PastYearNotice } from '@/components/YearSelect';
+import { isCommitteeMember } from '@/lib/role-utils';
 import type { Competition, CompStatus, CompType } from '@/types/competitions';
 
 interface RulesText {
@@ -69,7 +70,7 @@ function CompetitionsPageInner() {
   }
 
   const role = session?.user?.role ?? '';
-  const isCommittee = role !== 'Member' && role !== '' && role !== 'Kiosk';
+  const isCommittee = isCommitteeMember(role);
 
   // General Rules box — shows the General Rules (Settings 'description'); committee can
   // edit all three shared blocks (General Rules / Standard Scoring Procedure / Marker

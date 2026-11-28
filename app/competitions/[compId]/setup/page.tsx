@@ -10,6 +10,7 @@ import { useSession } from 'next-auth/react';
 import { useRouter } from 'next/navigation';
 import { COMP_ROUND_LABELS, ROUND_ORDER } from '@/types/competitions';
 import type { Competition, CompMatch, CompMemberInfo, CompRound } from '@/types/competitions';
+import { hasRole } from '@/lib/role-utils';
 
 // ============================================================================
 // TYPES
@@ -380,7 +381,7 @@ export default function CompetitionSetupPage({
   const [isEditingFirstRound, setIsEditingFirstRound] = useState(true);
 
   const role = session?.user?.role ?? '';
-  const isCommittee = !!role && role !== 'Member';
+  const isCommittee = hasRole(role, 'Captain', 'Admin');
 
   // ── Session storage key ─────────────────────────────────────────────────────
   const storageKey = compId ? `draw-draft-${compId}` : null;

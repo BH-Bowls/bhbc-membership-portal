@@ -10,6 +10,7 @@ import { useSession } from 'next-auth/react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { useNavbarConfig } from '@/lib/navbar-config';
 import { PastYearNotice } from '@/components/YearSelect';
+import { hasRole, isCommitteeMember } from '@/lib/role-utils';
 import { BracketView } from '@/components/competitions/BracketView';
 import { RowlandMatchDialog } from '@/components/rowland/RowlandMatchDialog';
 import { EmailLink, PhoneLink } from '@/components/ContactLink';
@@ -106,11 +107,10 @@ export default function RowlandCompPage({ params }: { params: Promise<{ compId: 
   const [guestClubName, setGuestClubName] = useState<string | null>(null);
 
   const role = session?.user?.role ?? '';
-  const roles = role ? role.split(',').map(r => r.trim()) : [];
-  const isRowlandPlayer = roles.includes('RowlandPlayer');
-  const isCaptain = roles.includes('Captain');
+  const isRowlandPlayer = hasRole(role, 'RowlandPlayer');
+  const isCaptain = hasRole(role, 'Captain');
   // RowlandPlayer/Captain act like a club (restricted to BHBC matches) but see the full member nav
-  const isCommittee = !isRowlandPlayer && !isCaptain && role !== 'Member' && role !== '';
+  const isCommittee = !isRowlandPlayer && !isCaptain && (isCommitteeMember(role) || hasRole(role, 'RowlandOrganiser'));
   const clubName = (isRowlandPlayer || isCaptain) ? BHBC_CLUB_NAME : undefined;
 
   function handlePrint() {

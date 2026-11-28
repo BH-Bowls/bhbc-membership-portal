@@ -9,6 +9,8 @@
 import { NextAuthOptions } from 'next-auth';
 import CredentialsProvider from 'next-auth/providers/credentials';
 import { authenticateUser } from './auth-supabase';
+import { getUserByUsername } from './members-supabase';
+import { canImpersonate } from './buddies-supabase';
 import { clearColumnMapCache } from './sheets';
 import { parseRoles, hasRole } from './role-utils';
 import { isDeviceTrusted } from './bar-devices-supabase';
@@ -141,59 +143,82 @@ export const authOptions: NextAuthOptions = {
         token.impersonationSessionId = undefined;
       }
 
-      // Handle session updates triggered by API endpoints
+      // Handle session updates triggered via useSession().update().
+      // Never trust role, email, name, or targetUser fields from the client payload —
+      // always re-verify authorization and load authoritative data from Postgres.
       if (trigger === 'update' && session) {
         // Refresh user data from database (for role changes, etc.)
-        if (session.action === 'REFRESH_USER_DATA' && session.userData) {
-          token.role = session.userData.role;
-          token.roles = parseRoles(session.userData.role);
-          token.name = session.userData.name;
-          token.email = session.userData.email;
-          if ('mustChangePassword' in session.userData) {
-            token.mustChangePassword = session.userData.mustChangePassword;
+        if (session.action === 'REFRESH_USER_DATA') {
+          if (!token.isImpersonating && typeof token.userName === 'string' && token.userName) {
+            const freshUser = await getUserByUsername(token.userName, true);
+            if (freshUser) {
+              token.role = freshUser.role;
+              token.roles = parseRoles(freshUser.role);
+              token.name = freshUser.fullName;
+              token.email = freshUser.emailAddress || '';
+              token.mustChangePassword = freshUser.isTempPassword;
+            }
           }
         }
 
         // Start impersonation
         if (session.action === 'START_IMPERSONATION') {
-          // Store original admin info before switching
-          token.originalAdmin = {
-            userName: token.userName as string,
-            email: token.email as string,
-            name: token.name as string,
-            role: token.role as string,
-            roles: (token.roles as string[]) ?? parseRoles(token.role as string),
-          };
+          const requestedTarget =
+            typeof session.targetUser?.userName === 'string'
+              ? session.targetUser.userName
+              : typeof session.targetUserName === 'string'
+                ? session.targetUserName
+                : '';
 
-          // Switch to impersonated user
-          token.userName = session.targetUser.userName;
-          token.email = session.targetUser.email;
-          token.name = session.targetUser.name;
-          token.role = session.targetUser.role;
-          token.roles = parseRoles(session.targetUser.role);
-          token.mustChangePassword = session.targetUser.mustChangePassword ?? false;
-          token.isImpersonating = true;
-          token.impersonationStartTime = Date.now();
-          token.impersonationSessionId = session.sessionId;
+          if (!token.isImpersonating && typeof token.userName === 'string' && token.userName && requestedTarget) {
+            const allowed = await canImpersonate(
+              token.userName,
+              (token.role as string) ?? '',
+              requestedTarget
+            );
+            if (allowed) {
+              const targetUser = await getUserByUsername(requestedTarget, true);
+              if (targetUser) {
+                // Store original admin info before switching
+                token.originalAdmin = {
+                  userName: token.userName,
+                  email: (token.email as string) ?? '',
+                  name: (token.name as string) ?? '',
+                  role: (token.role as string) ?? '',
+                  roles: (token.roles as string[]) ?? parseRoles(token.role as string),
+                };
+
+                // Switch to impersonated user using authoritative DB record
+                token.userName = targetUser.userName;
+                token.email = targetUser.emailAddress || '';
+                token.name = targetUser.fullName;
+                token.role = targetUser.role;
+                token.roles = parseRoles(targetUser.role);
+                token.mustChangePassword = targetUser.isTempPassword;
+                token.isImpersonating = true;
+                token.impersonationStartTime = Date.now();
+                token.impersonationSessionId = typeof session.sessionId === 'string' ? session.sessionId : undefined;
+              }
+            }
+          }
         }
 
         // Stop impersonation
         if (session.action === 'STOP_IMPERSONATION') {
-          // Restore original admin info
-          if (token.originalAdmin) {
+          if (token.isImpersonating && token.originalAdmin) {
             token.userName = token.originalAdmin.userName;
             token.email = token.originalAdmin.email;
             token.name = token.originalAdmin.name;
             token.role = token.originalAdmin.role;
             token.roles = parseRoles(token.originalAdmin.role);
-          }
 
-          // Clear impersonation fields
-          token.isImpersonating = false;
-          token.originalAdmin = undefined;
-          token.impersonationStartTime = undefined;
-          token.impersonationSessionId = undefined;
-          token.mustChangePassword = false; // admins never have temp passwords
+            // Clear impersonation fields
+            token.isImpersonating = false;
+            token.originalAdmin = undefined;
+            token.impersonationStartTime = undefined;
+            token.impersonationSessionId = undefined;
+            token.mustChangePassword = false; // admins never have temp passwords
+          }
         }
       }
 

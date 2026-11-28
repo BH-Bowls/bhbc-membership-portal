@@ -1,0 +1,49 @@
+# Bar till: committee area, analysis, simpler Sales
+
+## Context
+- Next.js app router. The till is `app/bar/page.tsx` (a kiosk tablet, logged in as the till user). Auth/redirects are in `proxy.ts`. Bar schema starts in `0025_bar.sql`.
+- The till was just reworked (start on the till; Member account search; Member Services). Don't change that flow.
+- Read the existing sales, day end, products/categories and staff-proof (card/PIN) API routes before writing anything, and follow their patterns.
+
+## Verify first (report back if any is wrong)
+1. Every sale is tied to a day end / shift (id or equivalent), and open sales have none. If not, stop and ask.
+2. How roles are defined and checked (`src/lib/role-utils.ts`). Add a `BarCommittee` role the same way as the existing ones.
+3. How the server verifies `staffProof` (card or PIN) today, so the till access in Stage 4 can reuse it.
+
+## Stage 1 - simpler till Sales
+- The till's Sales screen shows only the open shift (sales not yet in a day end), 40 at a time, with a "Show older" button for the next 40.
+- `/api/bar/sales` gets an `offset` and an "open shift only" option. Keep the response shape the same.
+- Void still only applies to sales not yet in a day end.
+
+## Stage 2 - committee area
+- New `app/bar-committee/` with layout, nav and two sections: Products and Analysis.
+- Move the Products admin (categories + products maintenance, `ProductsAdmin` at the bottom of `app/bar/page.tsx`) here. Remove it from the till file. Move or re-gate the related API routes.
+- Access: role `BarCommittee` or `Admin` only. Enforce it server-side in every page and API route, not just by hiding links.
+- Add a link on the general portal, shown only to those two roles.
+- The till's "Products" button becomes "Committee" (see Stage 4).
+
+## Stage 3 - Analysis
+- Scope selector: (a) date range, default the current month; or (b) a shift. The shift list is day ends, newest first, with the open shift at the top. Each shows start/close time, who closed it and its totals. Choosing one scopes everything below to that shift.
+- Table: product groups as rows, each expanding to its products, with quantity and value. Sort by value, descending.
+- Drill-down: click a product to list the actual sales behind it (time, who served, payment method, qty, amount), using a similar expandable row to the till's Sales.
+- Counts: sold products only. Exclude voided sales, cash movements, top-ups, refunds and membership fees.
+- Value: net amount actually charged (so member discounts are reflected). Show list price alongside if it's easy.
+- Aggregate in SQL (an RPC or a grouped query), not in the browser. Add indexes if the queries need them.
+
+## Stage 4 - Committee access from the till
+- The tablet is logged in as the till user, so the server can't see who is serving. So:
+  1. "Committee" on the till opens the existing card/PIN staff-proof dialog for whoever is serving.
+  2. A new route verifies that proof server-side and that the person's role is `BarCommittee` or `Admin`.
+  3. On success, set a short-lived signed httpOnly cookie (15 minutes) and open `/bar-committee`.
+  4. The committee pages and APIs accept either that cookie or a normal committee login.
+  5. Anyone else is refused, even if they call the route directly.
+- Don't let the till user's session alone grant committee access.
+
+## Out of scope
+- Changes to payments, top-ups, Member Services or Day End.
+- The PWA/service worker files (they are deliberately excluded from `proxy.ts`).
+
+## Done when
+- A non-committee user can't reach `/bar-committee` or its APIs by URL or from the till.
+- The analysis totals reconcile with Day End totals for the same shift.
+- `npm run build` passes, and each stage is its own commit on a feature branch.

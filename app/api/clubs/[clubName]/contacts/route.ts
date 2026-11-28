@@ -5,7 +5,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { getServerSession } from 'next-auth';
 import { authOptions } from '@/lib/auth';
 import { addContact, CreateContactRequest } from '@/lib/clubs-supabase';
-import { isMember } from '@/lib/role-utils';
+import { isCommitteeMember } from '@/lib/role-utils';
 import { sendClubChangeNotification } from '@/lib/email/club-change-notifier';
 
 interface RouteParams {
@@ -24,7 +24,7 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
     const decodedClubName = decodeURIComponent(clubName);
     const role = session.user.role ?? '';
 
-    if (isMember(role)) {
+    if (!isCommitteeMember(role)) {
       return NextResponse.json({ error: 'Only committee members can add contacts' }, { status: 403 });
     }
 

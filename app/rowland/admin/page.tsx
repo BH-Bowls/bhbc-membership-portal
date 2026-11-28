@@ -16,7 +16,7 @@
 import { useEffect, useState } from 'react';
 import { useSession } from 'next-auth/react';
 import { useRouter } from 'next/navigation';
-import { hasRole } from '@/lib/role-utils';
+import { hasRole, isCommitteeMember } from '@/lib/role-utils';
 import type { RowlandComp, RowlandCompStatus } from '@/types/rowland';
 import { ROWLAND_COMP_NAMES } from '@/types/rowland';
 
@@ -73,7 +73,7 @@ export default function RowlandAdminPage() {
   const router = useRouter();
 
   const role = session?.user?.role ?? '';
-  const isCommittee = role !== 'Member' && role !== '';
+  const isCommittee = isCommitteeMember(role) || hasRole(role, 'RowlandOrganiser');
   const canStartYear = hasRole(role, 'Admin', 'RowlandOrganiser');
 
   const [tab, setTab] = useState<Tab>('competitions');

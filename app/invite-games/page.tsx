@@ -6,6 +6,7 @@
 import { useEffect, useState } from 'react';
 import { useSession } from 'next-auth/react';
 import { useRouter } from 'next/navigation';
+import { hasRole } from '@/lib/role-utils';
 import type { InviteGame } from '@/types/invite-games';
 
 export default function InviteGamesPage() {
@@ -22,8 +23,8 @@ export default function InviteGamesPage() {
 
   // Determine committee status from session
   useEffect(() => {
-    const role = session?.user?.role || 'Member';
-    setIsCommittee(role !== 'Member' && role !== '');
+    const role = session?.user?.role ?? '';
+    setIsCommittee(hasRole(role, 'GMC', 'Admin'));
   }, [session]);
 
   async function fetchGames() {

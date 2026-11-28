@@ -9,6 +9,7 @@ import { useSession } from 'next-auth/react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { useNavbarConfig } from '@/lib/navbar-config';
 import { YearSelect, PastYearNotice } from '@/components/YearSelect';
+import { hasRole, isCommitteeMember } from '@/lib/role-utils';
 import type { RowlandComp, RowlandCompStatus } from '@/types/rowland';
 import { ROWLAND_COMP_NAMES } from '@/types/rowland';
 
@@ -48,7 +49,7 @@ function RowlandPageInner() {
   const yearParam = searchParams.get('year') || '';
 
   const role = session?.user?.role ?? '';
-  const isCommittee = role !== 'Member' && role !== 'Kiosk' && role !== '';
+  const isCommittee = isCommitteeMember(role) || hasRole(role, 'RowlandOrganiser');
 
   const [comps, setComps] = useState<RowlandComp[]>([]);
   const [loading, setLoading] = useState(true);
@@ -80,7 +81,7 @@ function RowlandPageInner() {
   }, [yearParam]);
 
   // Club selector shown to guests/plain members (a RowlandPlayer is already identified, no picker needed)
-  const isClubSession = role.split(',').map(r => r.trim()).includes('RowlandPlayer');
+  const isClubSession = hasRole(role, 'RowlandPlayer');
   const [clubs, setClubs] = useState<{ clubName: string }[]>([]);
   const [selectedClub, setSelectedClub] = useState<{ clubName: string } | null>(null);
   const [guestContactName, setGuestContactName] = useState('');

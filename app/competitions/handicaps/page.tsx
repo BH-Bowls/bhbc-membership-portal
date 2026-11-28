@@ -7,6 +7,7 @@ import { useEffect, useState, useCallback, useMemo } from 'react';
 import { useSession } from 'next-auth/react';
 import { useRouter } from 'next/navigation';
 import { useNavbarConfig } from '@/lib/navbar-config';
+import { hasRole } from '@/lib/role-utils';
 
 interface HandicapMember {
   username: string;
@@ -27,7 +28,7 @@ export default function HandicapsPage() {
   const router = useRouter();
 
   const role = session?.user?.role ?? '';
-  const isCommittee = role !== 'Member' && role !== '';
+  const isCommittee = hasRole(role, 'Captain', 'Admin');
 
   const [members, setMembers] = useState<HandicapMember[]>([]);
   const [loading, setLoading] = useState(true);

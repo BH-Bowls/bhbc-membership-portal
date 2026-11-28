@@ -4,6 +4,7 @@
 import { useState, useEffect, useRef } from 'react';
 import { useSession } from 'next-auth/react';
 import { getButtonClasses } from '@/config/theme-helpers';
+import { hasRole } from '@/lib/role-utils';
 
 interface EmailTemplate {
   id: string;
@@ -227,7 +228,7 @@ export default function SendMemberEmailsPage() {
     );
   }
 
-  if (session.user?.role !== 'Admin') {
+  if (!hasRole(session.user?.role, 'Admin')) {
     return (
       <div className="min-h-screen bg-gray-50">
         <div className="container mx-auto p-6"><p className="text-red-600">Access denied. Admin privileges required.</p></div>

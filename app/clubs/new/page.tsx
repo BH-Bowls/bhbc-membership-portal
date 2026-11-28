@@ -12,6 +12,7 @@ import { useNavbarConfig } from '@/lib/navbar-config';
 import { getButtonClasses } from '@/config/theme-helpers';
 import { CreateClubRequest } from '@/lib/clubs-supabase';
 import { saveDraft, restoreDraft, clearDraft } from '@/lib/form-draft-utils';
+import { isCommitteeMember } from '@/lib/role-utils';
 
 export default function NewClubPage() {
   const { data: session, status } = useSession();
@@ -39,8 +40,8 @@ export default function NewClubPage() {
   const [error, setError] = useState<string | null>(null);
 
   // Check if user is authorized
-  const userRole = session?.user?.role || 'Member';
-  const canCreate = userRole !== 'Member';
+  const userRole = session?.user?.role || '';
+  const canCreate = isCommitteeMember(userRole);
 
   // Redirect unauthorized users
   useEffect(() => {
