@@ -4,7 +4,7 @@
 
 /** Roles an admin can tick on a member (Profile and Admin › Members). Kiosk is set in the
  *  database only and is never offered here. */
-export const ASSIGNABLE_ROLES = ['Captain', 'LeagueOrganiser', 'Treasurer', 'GMC', 'RowlandOrganiser', 'RowlandPlayer', 'SweepingAdmin', 'Darts', 'Testing', 'Admin'];
+export const ASSIGNABLE_ROLES = ['Captain', 'LeagueOrganiser', 'Treasurer', 'GMC', 'RowlandOrganiser', 'RowlandPlayer', 'SweepingAdmin', 'Darts', 'Testing', 'Admin', 'BarCommittee'];
 
 /** Parse a raw role string (e.g. "Captain,RowlandOrganiser") into an array of role names. */
 export function parseRoles(role: string | undefined | null): string[] {
@@ -36,4 +36,12 @@ export function isMember(role: string | undefined | null): boolean {
  *  just the bar subsystem it's scoped to. */
 export function canUseBarTill(role: string | undefined | null): boolean {
   return isCommitteeMember(role) || hasRole(role, 'Bar');
+}
+
+/** Return true if the user can use the bar committee area (/bar-committee and its API
+ *  routes: product maintenance and sales analysis). BarCommittee, plus Admin.
+ *  Deliberately NOT folded into isCommitteeMember() or canUseBarTill(): a BarCommittee
+ *  member shouldn't gain general committee access, or the till, just by holding this role. */
+export function canUseBarCommittee(role: string | undefined | null): boolean {
+  return hasRole(role, 'BarCommittee', 'Admin');
 }
