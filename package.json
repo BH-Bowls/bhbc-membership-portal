@@ -1,6 +1,6 @@
 {
   "name": "bhbc-membership-portal",
-  "version": "2.11.5",
+  "version": "2.11.6",
   "previewVersion": "29",
   "private": true,
   "scripts": {

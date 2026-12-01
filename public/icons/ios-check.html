@@ -1,0 +1,69 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Browser check</title>
+<style>
+  body { font: 16px/1.4 -apple-system, system-ui, sans-serif; margin: 16px; color: #111; background: #fff; }
+  h1 { font-size: 20px; margin: 0 0 4px; }
+  p.ua { font-size: 12px; color: #555; word-break: break-all; }
+  table { border-collapse: collapse; width: 100%; margin-top: 12px; }
+  td { padding: 6px 8px; border-bottom: 1px solid #ddd; font-size: 15px; }
+  td:last-child { text-align: right; font-weight: 600; }
+  .ok { color: #15803d; } .no { color: #b91c1c; }
+  #errors { margin-top: 16px; padding: 8px; background: #fef2f2; color: #7f1d1d; font-size: 13px; white-space: pre-wrap; display: none; }
+</style>
+</head>
+<body>
+<h1>Browser check</h1>
+<p class="ua" id="ua"></p>
+<table id="t"></table>
+<div id="errors"></div>
+<script>
+// Shows which features this browser has. Anything marked MISSING is a candidate for
+// why the portal won't load. Also shows any JavaScript error thrown on this page.
+var errBox = document.getElementById('errors');
+window.addEventListener('error', function (e) {
+  errBox.style.display = 'block';
+  errBox.textContent += 'Error: ' + e.message + (e.lineno ? ' (line ' + e.lineno + ')' : '') + '\n';
+});
+document.getElementById('ua').textContent = navigator.userAgent;
+
+function syntax(code) { try { new Function(code); return true; } catch (e) { return false; } }
+function css(rule) { try { return !!(window.CSS && CSS.supports && CSS.supports(rule)); } catch (e) { return false; } }
+function has(fn) { try { return !!fn(); } catch (e) { return false; } }
+
+var checks = [
+  ['Optional chaining  a?.b',            syntax('var a={}; return a?.b;')],
+  ['Nullish  a ?? b',                    syntax('return null ?? 1;')],
+  ['Logical assignment  a ??= b',        syntax('var a; a ??= 1; return a;')],
+  ['Class static blocks',                syntax('class A { static { } }')],
+  ['Array.prototype.at',                 has(function () { return [].at; })],
+  ['Object.hasOwn',                      has(function () { return Object.hasOwn; })],
+  ['structuredClone',                    has(function () { return typeof structuredClone === 'function'; })],
+  ['Array.prototype.findLast',           has(function () { return [].findLast; })],
+  ['Array.prototype.toSorted',           has(function () { return [].toSorted; })],
+  ['AbortSignal.timeout',                has(function () { return AbortSignal.timeout; })],
+  ['crypto.randomUUID',                  has(function () { return crypto.randomUUID; })],
+  ['crypto.subtle (needs https)',        has(function () { return crypto.subtle; })],
+  ['Promise.withResolvers',              has(function () { return Promise.withResolvers; })],
+  ['ResizeObserver',                     has(function () { return window.ResizeObserver; })],
+  ['IntersectionObserver',               has(function () { return window.IntersectionObserver; })],
+  ['Service workers',                    has(function () { return navigator.serviceWorker; })],
+  ['Camera (getUserMedia)',              has(function () { return navigator.mediaDevices && navigator.mediaDevices.getUserMedia; })],
+  ['CSS :has()',                         css('selector(:has(a))')],
+  ['CSS color-mix()',                    css('color: color-mix(in srgb, red, blue)')],
+  ['CSS @property',                      has(function () { return window.CSS && CSS.registerProperty; })],
+  ['CSS container queries',              css('container-type: inline-size')],
+  ['CSS inset shorthand',                css('inset: 0')],
+  ['CSS gap in flexbox',                 css('gap: 1px')]
+];
+var html = '';
+checks.forEach(function (c) {
+  html += '<tr><td>' + c[0] + '</td><td class="' + (c[1] ? 'ok' : 'no') + '">' + (c[1] ? 'OK' : 'MISSING') + '</td></tr>';
+});
+document.getElementById('t').innerHTML = html;
+</script>
+</body>
+</html>

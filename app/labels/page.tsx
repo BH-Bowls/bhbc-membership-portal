@@ -324,9 +324,57 @@ export default function LabelsPage() {
   const isBlank = labelType === 'card' && cardStyle === 'blank';
 
   function sizeBlankTokens(count: number, keep: string[]) {
+    // Keep the existing tokens (trimmed to the new count)
     const next = keep.slice(0, count);
-    while (next.length < count) next.push(randomToken());
+
+    // Track the 4-character card references already in this batch, so that no two
+    // cards share the same printed "Card ####" (only 65,536 possible values)
+    const usedRefs = new Set<string>();
+    for (const existing of next) {
+      usedRefs.add(existing.slice(-4).toUpperCase());
+    }
+
+    // Top up with new random tokens, skipping any whose reference is already used
+    while (next.length < count) {
+      const token = randomToken();
+      const ref = token.slice(-4).toUpperCase();
+      if (usedRefs.has(ref)) continue;
+      usedRefs.add(ref);
+      next.push(token);
+    }
     setBlankTokens(next);
+  }
+
+  // Download a CSV data file for the card printer: one row per blank card with the
+  // number, the 4-character reference printed on the card ("Card ####") and the
+  // exact value held in the QR code. Built from the same tokens as the preview.
+  function downloadBlankCardsCsv() {
+    // Header row (CRLF line endings are the safest for printers' data tools)
+    let csv = 'No,CardRef,QRCode\r\n';
+
+    // Loop through each blank card token, numbering from 1
+    for (let i = 0; i < blankTokens.length; i++) {
+      const token = blankTokens[i];
+
+      // Same reference the card label prints: last 4 characters of the token, upper-case
+      const ref = token.slice(-4).toUpperCase();
+
+      // Same value the QR code on the card label encodes
+      const qrValue = 'BHBC2.' + token;
+
+      csv += (i + 1) + ',' + ref + ',' + qrValue + '\r\n';
+    }
+
+    // Turn the CSV text into a file and trigger the browser download
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = 'bhbc-bar-cards-' + new Date().toISOString().slice(0, 10) + '.csv';
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
   }
 
   // Auth guard
@@ -624,10 +672,10 @@ export default function LabelsPage() {
                     id="blankCount"
                     type="number"
                     min={1}
-                    max={200}
+                    max={1000}
                     value={blankCount}
                     onChange={(e) => {
-                      const count = Math.min(200, Math.max(1, parseInt(e.target.value) || 1));
+                      const count = Math.min(1000, Math.max(1, parseInt(e.target.value) || 1));
                       setBlankCount(count);
                       sizeBlankTokens(count, blankTokens);
                     }}
@@ -653,6 +701,20 @@ export default function LabelsPage() {
                 >
                   New codes
                 </button>
+                <button
+                  type="button"
+                  onClick={downloadBlankCardsCsv}
+                  disabled={blankTokens.length === 0}
+                  className="px-3 py-1 text-sm bg-blue-600 text-white font-medium rounded-md hover:bg-blue-700 disabled:opacity-50"
+                >
+                  Download printer data file (CSV)
+                </button>
+              </div>
+              <div className="text-sm text-gray-700">
+                The CSV lists every card shown here: number, the 4-character reference printed on the card,
+                and the full QR code value. Download it before clicking &quot;New codes&quot; or leaving
+                this page — the codes are not saved, so a lost batch cannot be recreated. Keep the file
+                as the record of what was printed.
               </div>
             </div>
           )}
